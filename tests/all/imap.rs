@@ -271,7 +271,7 @@ fn get_messages() {
         "UID FETCH 5:7,9 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])",
     );
     let step = talk.says(
-        "* 3 FETCH (UID 7 RFC822.SIZE 17 INTERNALDATE \"17-Jul-1996 02:44:25 -0700\" FLAGS (\\Seen Imported) BODY[] {18}\r\nSubject: a\r\n\r\n)*\r\n)\r\n\
+        "* 3 FETCH (UID 7 RFC822.SIZE 17 INTERNALDATE \"17-Jul-1996 02:44:25 -0700\" FLAGS (\\Seen \\Recent Imported) BODY[] {18}\r\nSubject: a\r\n\r\n)*\r\n)\r\n\
          * 2 FETCH (FLAGS (\\Seen))\r\n* 9 FETCH (UID 8 FLAGS ())\r\n* 1 FETCH (BODY[] \"x\" UID 5)\r\n* 1 FETCH (UID 5 RFC822.SIZE 1)\r\n$ OK\r\n",
     );
     let Step::Done(Reply::Got(all)) = step else {

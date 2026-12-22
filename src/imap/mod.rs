@@ -943,7 +943,13 @@ impl Session {
                 "INTERNALDATE" => one.arrived = arrived(&value.text()),
                 "FLAGS" => {
                     if let Item::List(flags) = value {
-                        one.flags = flags.iter().map(|flag| Flag::read(&flag.text())).collect();
+                        one.flags = flags
+                            .iter()
+                            .map(Item::text)
+                            // It only says that no program has seen it before; new servers do not know it.
+                            .filter(|flag| !flag.eq_ignore_ascii_case("\\Recent"))
+                            .map(|flag| Flag::read(&flag))
+                            .collect();
                     }
                 }
                 _ if name.starts_with("BODY[") => {
