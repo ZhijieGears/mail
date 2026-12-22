@@ -135,7 +135,15 @@ impl Message {
             let topic = self.topic();
             topic.answer || topic.forward
         };
-        split(&self.text, page.as_ref(), answers)
+        let mut found = split(&self.text, page.as_ref(), answers);
+        // Somebody who answers says something: if nothing is new, it was probably not found.
+        if !self.topic().forward
+            && found.quoted().len() + found.signature().len() > 0
+            && found.new_text().is_empty()
+        {
+            found.sure = Sure::Low;
+        }
+        found
     }
 }
 
@@ -540,7 +548,11 @@ fn parted(lines: &[Line<'_>], at: usize) -> Option<usize> {
             let inside = whole
                 .trim_matches(|c: char| c == '-' || c.is_whitespace())
                 .to_lowercase();
-            if whole.ends_with("--") && PARTED.iter().any(|words| inside.starts_with(words)) {
+            // Android writes "---- Ann wrote ----".
+            let wrote = || WROTE.iter().any(|verb| inside.ends_with(verb));
+            if whole.ends_with("--")
+                && (PARTED.iter().any(|words| inside.starts_with(words)) || wrote())
+            {
                 return Some(count);
             }
         }
@@ -575,6 +587,12 @@ fn header(lines: &[Line<'_>], at: usize) -> bool {
     }
     let mut seen = vec![first];
     let mut others = 0;
+    let (mut address, mut digits) = (false, 0);
+    let mut look = |text: &str| {
+        address |= text.contains('@');
+        digits += text.bytes().filter(u8::is_ascii_digit).take(30).count();
+    };
+    look(lines.get(at).map_or("", |line| line.text));
     for line in lines
         .iter()
         .skip(at + 1)
@@ -590,10 +608,17 @@ fn header(lines: &[Line<'_>], at: usize) -> bool {
         if others > 3 {
             break;
         }
+        if others == 0 {
+            look(line.text);
+        }
     }
-    seen.contains(&Label::From)
-        && seen.len() >= 3
-        && (seen.contains(&Label::Sent) || seen.contains(&Label::Subject))
+    let has = |label: Label| seen.contains(&label);
+    // "From: Hamburg, To: Rotterdam, Date: 3 March" is no header but an order: a subject or an address must be there.
+    let long =
+        seen.len() >= 3 && has(Label::From) && (has(Label::Subject) || has(Label::Sent) && address);
+    // Two lines are enough with an address, a day and a time.
+    let short = has(Label::Sent) && (has(Label::From) || has(Label::To)) && address && digits >= 10;
+    long || short
 }
 
 /// "On 5 March 2026 Ann wrote:", also over several lines, seen from the first. How many lines it is.
@@ -627,6 +652,18 @@ fn wrote(lines: &[Line<'_>], at: usize) -> Option<usize> {
             .ends_with([':', '：'])
         {
             return attributes(&whole).then_some(count);
+        }
+        // "2026/3/3 Ann <ann@example.com>" without a colon, but with a quote below.
+        if count == 1
+            && line.ends_with('>')
+            && line.contains('<')
+            && line.contains('@')
+            && line.bytes().filter(u8::is_ascii_digit).count() >= 6
+        {
+            let next = lines.iter().skip(at + 1).find(|line| !line.text.is_empty());
+            if next.is_some_and(|next| next.text.starts_with('>')) {
+                return Some(1);
+            }
         }
     }
     None

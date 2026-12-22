@@ -208,6 +208,7 @@ fn what_only_looks_like_it() {
         "The customer wrote:\nplease call me\n",
         "From: Hamburg\nplease collect 3 pallets\n",
         "--\n",
+        "From: Hamburg\nTo: Rotterdam\nDate: 3 March 2026, 10:00\n40 boxes, please make an offer.\n",
         "Subject to change.\n",
         "On 3 March 2026 we ordered 40 boxes.\nPlease confirm: they are missing.\n",
         "-----\nTable of prices\n-----\n",
@@ -277,6 +278,23 @@ fn codes() {
     ];
     assert_eq!(all.map(By::code), codes);
     assert!(Sure::Low < Sure::Medium && Sure::Medium < Sure::High);
+}
+
+#[test]
+fn an_answer_that_says_nothing_is_not_believed() {
+    let found = answer("Yes. On 3 Mar 2026 Ann <ann@example.com> wrote:\n> Is it done?\n");
+    assert_eq!((found.new_text().as_str(), found.sure), ("", Sure::Low));
+    let message = letter(
+        "Subject: Fwd: x\n",
+        "---------- Forwarded message ---------\nFrom: a\n\nx\n",
+    );
+    assert_eq!(message.answer().sure, Sure::High);
+}
+
+#[test]
+fn a_line_without_a_colon() {
+    let found = answer("Done.\n\n2026/3/3 Ann Lee <ann@example.com>\n\n> Is it?\n");
+    assert_eq!(found.new_text(), "Done.");
 }
 
 #[test]
