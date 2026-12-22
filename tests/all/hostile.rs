@@ -107,7 +107,7 @@ fn a_mark_is_sought_quickly() {
     let mark = mail::Mark::new("aaaaaaaaaaaaaaaaaaaa{}b", mail::Letters::Word).unwrap();
     let begin = Instant::now();
     letter("", &"a".repeat(2_000_000)).marks(&[mark]);
-    assert!(begin.elapsed().as_secs() < 20);
+    assert!(begin.elapsed().as_secs() < 5);
 }
 
 #[test]

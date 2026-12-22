@@ -1,6 +1,7 @@
 //! Where a message belongs, and whether a person wrote it.
 
 use jiff::ZonedDateTime;
+use memchr::memmem;
 
 use crate::message::Message;
 use crate::read::date_of;
@@ -31,6 +32,7 @@ pub struct Conversation {
 /// A mark a system puts into a subject or an address, to know the answer again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
+    /// In small letters, as `after`.
     before: String,
     after: String,
     value: Letters,
@@ -76,8 +78,8 @@ impl Mark {
             return None;
         }
         Some(Self {
-            before: before.to_owned(),
-            after: after.to_owned(),
+            before: before.to_ascii_lowercase(),
+            after: after.to_ascii_lowercase(),
             value,
         })
     }
@@ -91,46 +93,54 @@ impl Mark {
     /// Every value in `text`. Large and small letters are the same around it; the value is at most 100 letters long and
     /// has none of its own sort beside it.
     fn all_in(&self, text: &str) -> Vec<String> {
-        let bytes = text.as_bytes();
+        let lower = text.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
         let same = |at: usize, what: &str| {
             bytes
-                .get(at..at + what.len())
-                .is_some_and(|part| part.eq_ignore_ascii_case(what.as_bytes()))
+                .get(at..)
+                .is_some_and(|rest| rest.starts_with(what.as_bytes()))
         };
+        // What follows may be of letters the value may have too: then the value is what is before it.
+        let begins_so = self.after.bytes().next().is_some_and(|byte| self.may(byte));
+        let finder = memmem::Finder::new(&self.before);
         let mut found = Vec::new();
-        let mut at = 0;
-        while at < bytes.len() {
+        // Where the row of letters ends that the value may have, once it is known.
+        let mut row = 0;
+        let mut next = 0;
+        while let Some(at) = bytes.get(next..).and_then(|rest| finder.find(rest)) {
+            let at = next + at;
             let from = at + self.before.len();
-            let free = !self.before.is_empty()
-                || at == 0
-                || !bytes.get(at - 1).is_some_and(|byte| self.may(*byte));
-            if !free || !same(at, &self.before) {
-                at += 1;
+            next = at + 1;
+            if self.before.is_empty() {
+                // Not within a row: it is one value or none.
+                next = next.max(row);
+                if at
+                    .checked_sub(1)
+                    .and_then(|at| bytes.get(at))
+                    .is_some_and(|byte| self.may(*byte))
+                {
+                    continue;
+                }
+            }
+            if row <= from {
+                let rest = bytes.get(from..).unwrap_or_default();
+                row = from + rest.iter().take_while(|byte| self.may(**byte)).count();
+            }
+            if row - from > 100 {
                 continue;
             }
-            let length = bytes
-                .iter()
-                .skip(from)
-                .take(101)
-                .take_while(|byte| self.may(**byte))
-                .count();
-            // What follows may be of letters the value may have too: then the value is what is before it.
-            let begins_so = self.after.bytes().next().is_some_and(|byte| self.may(byte));
-            let mut end = from + length;
+            let mut end = row;
             if begins_so {
                 while end > from && !same(end, &self.after) {
                     end -= 1;
                 }
             }
-            if length <= 100
-                && end > from
+            if end > from
                 && same(end, &self.after)
                 && let Some(value) = text.get(from..end)
             {
                 found.push(value.to_owned());
-                at = end + self.after.len();
-            } else {
-                at += 1;
+                next = end + self.after.len();
             }
         }
         found

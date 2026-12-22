@@ -7,7 +7,7 @@ mod rtf;
 mod tnef;
 
 use crate::error::{Error, Trouble};
-use crate::html::{self, From};
+use crate::html;
 use crate::letters;
 use crate::message::{Address, Attachment, Field, Message, Place};
 use crate::name;
@@ -182,15 +182,12 @@ fn build(mut from: Mapi, room: &mut Room, number: &str) -> Message {
         let one = attachment(piece, part, &mut message, room);
         message.attachments.push(one);
     }
-    for one in &mut message.attachments {
-        let named = one.id.as_deref().is_some_and(|id| {
-            shown.as_ref().is_some_and(|page| {
-                let mut pictures = page.pictures.iter();
-                pictures.any(|picture| matches!(&picture.from, From::Attached(cid) if cid == id))
-            })
-        });
-        if named {
-            one.place = Place::Within;
+    if let Some(page) = &shown {
+        let shown = page.attached();
+        for one in &mut message.attachments {
+            if one.id.as_deref().is_some_and(|id| shown.contains(id)) {
+                one.place = Place::Within;
+            }
         }
     }
     message

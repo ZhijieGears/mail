@@ -1,9 +1,12 @@
 //! What a letter written as HTML says: its text, what is hidden in it, what it would load.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 
 use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
+
+use crate::css;
 
 /// What is in an HTML text. See [`page`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,6 +24,20 @@ pub struct Page {
     pub loads: Vec<String>,
     /// Pieces of `text` that the program which wrote it has marked, by where they begin and end.
     pub(crate) marked: Vec<Marked>,
+}
+
+impl Page {
+    /// The ids of the attachments it shows.
+    pub(crate) fn attached(&self) -> HashSet<&str> {
+        let ids = self
+            .pictures
+            .iter()
+            .filter_map(|picture| match &picture.from {
+                From::Attached(id) => Some(id.as_str()),
+                From::Outside(_) | From::Itself(_) | From::Nowhere(_) => None,
+            });
+        ids.collect()
+    }
 }
 
 /// A picture in an HTML text.
@@ -108,6 +125,8 @@ enum Tag {
     Cell,
     Pre,
     Link,
+    /// Its content is a style sheet.
+    Style,
     /// Its content is no text of the page.
     Silent,
 }
@@ -130,8 +149,10 @@ fn tag(name: &[u8]) -> Tag {
         b"td" | b"th" => Tag::Cell,
         b"pre" | b"listing" | b"xmp" => Tag::Pre,
         b"a" => Tag::Link,
-        b"script" | b"style" | b"title" | b"template" | b"iframe" | b"noembed" | b"noframes"
-        | b"object" => Tag::Silent,
+        b"style" => Tag::Style,
+        b"script" | b"title" | b"template" | b"iframe" | b"noembed" | b"noframes" | b"object" => {
+            Tag::Silent
+        }
         _ => Tag::Other,
     }
 }
@@ -214,6 +235,8 @@ struct Maker {
     space: bool,
     /// Nothing was written in this cell yet.
     fresh: bool,
+    /// The style sheet that is being read.
+    sheet: String,
     /// The marked pieces that run to the end.
     to_end: Vec<usize>,
 }
@@ -304,7 +327,7 @@ impl Maker {
             Tag::Cell => self.replace(Tag::Cell, &[Tag::Table]),
             Tag::Row => self.replace(Tag::Row, &[Tag::Table]),
             Tag::Link => self.replace(Tag::Link, &[Tag::Cell]),
-            Tag::Other | Tag::Silent => {}
+            Tag::Other | Tag::Style | Tag::Silent => {}
         }
         let above = self.open.last().copied();
         let size = font_size(&style);
@@ -327,7 +350,7 @@ impl Maker {
             Tag::P => self.line(if tight(given, &style) { 1 } else { 2 }),
             Tag::Heading | Tag::Quote => self.line(2),
             Tag::List | Tag::Numbers => self.line(1),
-            Tag::Item | Tag::Cell | Tag::Link | Tag::Other | Tag::Silent => {}
+            Tag::Item | Tag::Cell | Tag::Link | Tag::Other | Tag::Style | Tag::Silent => {}
         }
         self.open.push(one);
         if let Some(count) = self.count.get_mut(tag as usize) {
@@ -466,6 +489,10 @@ impl Maker {
                 self.tabs = 0;
             }
             Tag::Cell => self.fresh = false,
+            Tag::Style => {
+                let sheet = std::mem::take(&mut self.sheet);
+                css::scan(&sheet, &mut |address| self.load(address));
+            }
             Tag::Link | Tag::Other | Tag::Silent => {}
         }
     }
@@ -480,10 +507,11 @@ impl Maker {
     }
 
     fn string(&mut self, text: &str) {
+        if self.opened(Tag::Style) > 0 {
+            self.sheet.push_str(text);
+            return;
+        }
         if self.opened(Tag::Silent) > 0 {
-            let mut loads = Vec::new();
-            addresses(text, &mut |address| loads.push(address.to_owned()));
-            self.load(loads);
             return;
         }
         if self.hidden() {
@@ -696,7 +724,7 @@ impl Maker {
             found.push((source.to_owned(), false));
         }
         // As it is written: small letters would change an address.
-        addresses(given.get("style").unwrap_or_default(), &mut |address| {
+        css::scan(given.get("style").unwrap_or_default(), &mut |address| {
             found.push((address.to_owned(), tiny));
         });
         let alt = given.get("alt").unwrap_or_default();
@@ -718,14 +746,14 @@ impl Maker {
             b"object" => [given.get("data"), None],
             _ => [None, None],
         };
-        self.load(other.into_iter().flatten().map(str::to_owned).collect());
+        for address in other.into_iter().flatten() {
+            self.load(address);
+        }
     }
 
-    fn load(&mut self, all: Vec<String>) {
-        for one in all {
-            if matches!(origin(&one), From::Outside(_)) && self.page.loads.len() < MANY {
-                self.page.loads.push(one);
-            }
+    fn load(&mut self, address: &str) {
+        if matches!(origin(address), From::Outside(_)) && self.page.loads.len() < MANY {
+            self.page.loads.push(address.to_owned());
         }
     }
 
@@ -807,42 +835,6 @@ pub(crate) fn percent(text: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
-}
-
-/// Every `url(…)` and `@import "…"` in a style.
-fn addresses(style: &str, found: &mut dyn FnMut(&str)) {
-    let mut rest = style;
-    loop {
-        let lower = |at: usize, what: &str| {
-            rest.get(at..at + what.len())
-                .is_some_and(|part| part.eq_ignore_ascii_case(what))
-        };
-        let next = rest.char_indices().find_map(|(at, letter)| match letter {
-            'u' | 'U' if lower(at, "url(") => Some(at + 4),
-            '@' if lower(at, "@import") => Some(at + 7),
-            _ => None,
-        });
-        let Some(at) = next else { return };
-        rest = rest.get(at..).unwrap_or_default().trim_start();
-        let (from, end) = match rest.chars().next() {
-            Some(mark @ ('"' | '\'')) => (1, rest.get(1..).unwrap_or_default().find(mark)),
-            _ => (0, rest.find([')', ';', '}'])),
-        };
-        let address = rest.get(from..).unwrap_or_default();
-        let address = address
-            .get(..end.unwrap_or(address.len()))
-            .unwrap_or_default();
-        // `@import url(…)` is found again as `url(`.
-        if !address
-            .get(..4)
-            .is_some_and(|head| head.eq_ignore_ascii_case("url("))
-        {
-            if !address.trim().is_empty() {
-                found(address.trim());
-            }
-            rest = rest.get(from + address.len()..).unwrap_or_default();
-        }
-    }
 }
 
 /// The value of a property in a style of small letters.

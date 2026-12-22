@@ -9,7 +9,7 @@ use mail_parser::{
 
 use crate::checked::uncomment;
 use crate::error::{Error, Trouble};
-use crate::html::{self, From};
+use crate::html;
 use crate::letters;
 use crate::message::{Address, Attachment, Field, Message, Place};
 use crate::name;
@@ -221,12 +221,9 @@ impl Reader<'_> {
         }
         if !body.html.is_empty() {
             let page = html::page(&body.html);
+            let shown = page.attached();
             for one in &mut message.attachments {
-                let named = one.id.as_deref().is_some_and(|id| {
-                    page.pictures
-                        .iter()
-                        .any(|picture| matches!(&picture.from, From::Attached(cid) if cid == id))
-                });
+                let named = one.id.as_deref().is_some_and(|id| shown.contains(id));
                 if named && one.place == Place::File {
                     one.place = Place::Within;
                 }
@@ -616,7 +613,7 @@ fn about(part: MessagePart<'_>, name: HeaderName<'_>, hint: Option<&str>) -> (Op
     for one in &mut kind.about {
         one.1 = tidy(&one.1);
     }
-    (Some(kind), first || second)
+    (Some(kind), first || second.letters)
 }
 
 /// Text of a header on one line, without letters that steer something.

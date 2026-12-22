@@ -1,5 +1,8 @@
 //! `Content-Type` and `Content-Disposition`: a word and what is said about it (RFC 2045, 2183, 2231).
 
+use std::collections::HashMap;
+
+use crate::checked::uncomment;
 use crate::letters;
 
 /// What a part says it is, or how it is to be shown.
@@ -11,9 +14,17 @@ pub(crate) struct Kind {
     pub(crate) about: Vec<(String, String)>,
 }
 
+/// What was not as it should be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    /// Some letters were labelled wrong.
+    pub(crate) letters: bool,
+    /// A piece of a value is missing: it ends there.
+    pub(crate) gap: bool,
+}
+
 /// A value or a piece of one, as it is written.
 struct Raw {
-    name: String,
     /// The number of the piece, if it is one.
     piece: Option<u32>,
     /// It is written as RFC 2231 says: percents, and the character set before them.
@@ -22,31 +33,31 @@ struct Raw {
 }
 
 impl Kind {
-    /// Reads a field whose encoded words are clean already. The bool says whether some letters were labelled wrong.
-    pub(crate) fn read(clean: &[u8], hint: Option<&str>) -> (Self, bool) {
+    /// Reads a field whose encoded words are clean already.
+    pub(crate) fn read(clean: &[u8], hint: Option<&str>) -> (Self, Told) {
         let mut parts = split(clean).into_iter();
         let name = parts.next().unwrap_or_default();
-        let name: String = String::from_utf8_lossy(&name)
+        let name: String = uncomment(&String::from_utf8_lossy(&name))
             .chars()
             .filter(|letter| !letter.is_whitespace() && *letter != '"')
             .collect();
-        let raw: Vec<Raw> = parts.filter_map(|part| one(&part)).collect();
-        let mut about: Vec<(String, String)> = Vec::new();
-        let mut told = false;
-        for one in &raw {
-            if about.iter().any(|known| known.0 == one.name) {
-                continue;
+        // All that is said under one name, the names in the order they come.
+        let mut names: Vec<String> = Vec::new();
+        let mut said: HashMap<String, Vec<Raw>> = HashMap::new();
+        for (name, raw) in parts.filter_map(|part| one(&part)) {
+            match said.get_mut(&name) {
+                Some(all) => all.push(raw),
+                None => {
+                    names.push(name.clone());
+                    said.insert(name, vec![raw]);
+                }
             }
-            let same = || raw.iter().filter(|other| other.name == one.name);
-            // One in the way of RFC 2231 is the better one: the other is for old programs.
-            let mut pieces: Vec<&Raw> = same().filter(|other| other.piece.is_some()).collect();
-            if pieces.is_empty() {
-                pieces.extend(same().find(|other| other.coded).or_else(|| same().next()));
-            }
-            pieces.sort_by_key(|piece| piece.piece);
-            let (value, other) = join(&pieces, hint);
-            told |= other;
-            about.push((one.name.clone(), value));
+        }
+        let mut told = Told::default();
+        let mut about = Vec::with_capacity(names.len());
+        for name in names {
+            let value = join(said.remove(&name).unwrap_or_default(), hint, &mut told);
+            about.push((name, value));
         }
         let kind = Self {
             name: name.to_ascii_lowercase(),
@@ -98,7 +109,8 @@ fn split(value: &[u8]) -> Vec<Vec<u8>> {
     parts
 }
 
-fn one(part: &[u8]) -> Option<Raw> {
+/// One `name=value`.
+fn one(part: &[u8]) -> Option<(String, Raw)> {
     let part = part.trim_ascii();
     let at = part.iter().position(|byte| *byte == b'=')?;
     let (name, value) = part.split_at(at);
@@ -115,12 +127,12 @@ fn one(part: &[u8]) -> Option<Raw> {
     if name.is_empty() {
         return None;
     }
-    Some(Raw {
-        name,
+    let raw = Raw {
         piece,
         coded,
         value: unquote(value),
-    })
+    };
+    Some((name, raw))
 }
 
 /// Takes the quotes off. In a name with a path of Windows, `\` stands for itself: only before a quote or another `\`
@@ -150,14 +162,34 @@ fn unquote(value: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Which of the values under one name count: those in the way of RFC 2231 are the better ones, for the other is there
+/// for old programs. Of the same twice, the first.
+fn pieces(mut all: Vec<Raw>, told: &mut Told) -> Vec<Raw> {
+    if !all.iter().any(|one| one.piece.is_some()) {
+        let best = all.iter().position(|one| one.coded).unwrap_or(0);
+        all.truncate(best + 1);
+        return all.split_off(best);
+    }
+    all.retain(|one| one.piece.is_some());
+    all.sort_by_key(|one| one.piece);
+    all.dedup_by_key(|one| one.piece);
+    // Some count from 1.
+    let first = all.first().and_then(|one| one.piece).unwrap_or(0);
+    let whole = (first..)
+        .zip(&all)
+        .take_while(|(at, one)| one.piece == Some(*at))
+        .count();
+    told.gap |= whole < all.len() || first > 1;
+    all.truncate(whole);
+    all
+}
+
 /// Puts the pieces of a value together and reads its letters.
-fn join(pieces: &[&Raw], hint: Option<&str>) -> (String, bool) {
+fn join(all: Vec<Raw>, hint: Option<&str>, told: &mut Told) -> String {
+    let pieces = pieces(all, told);
     if !pieces.iter().any(|piece| piece.coded) {
-        let all: Vec<u8> = pieces
-            .iter()
-            .flat_map(|piece| piece.value.iter().copied())
-            .collect();
-        return (letters::words(&all), false);
+        let all: Vec<u8> = pieces.into_iter().flat_map(|piece| piece.value).collect();
+        return letters::words(&all);
     }
     let mut label = None;
     let mut bytes = Vec::new();
@@ -195,5 +227,6 @@ fn join(pieces: &[&Raw], hint: Option<&str>) -> (String, bool) {
     }
     let label = label.filter(|label| !label.is_empty());
     let read = letters::read(&bytes, label.as_deref(), hint);
-    (read.text, read.other || read.broken)
+    told.letters |= read.other || read.broken;
+    read.text
 }

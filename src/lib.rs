@@ -7,6 +7,7 @@
 mod answer;
 mod checked;
 mod common;
+mod css;
 mod error;
 mod html;
 #[cfg(feature = "imap")]

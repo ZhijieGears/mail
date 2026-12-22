@@ -182,6 +182,7 @@ dependencies = [
  "html5gum",
  "jiff",
  "mail-parser",
+ "memchr",
 ]
 
 [[package]]
