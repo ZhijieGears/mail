@@ -103,7 +103,7 @@ Show `text`. If it must be the HTML: clean it with `ammonia`, and put it into a 
 <!-- in the srcdoc: --><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 ```
 
-This also stops pictures from outside, which tell the sender who opened the message and when. `page().pictures` names them (`From::Outside`; `tiny` ones are only for that), and gives those that are attached (`From::Attached(id)`, the `id` of an `Attachment`).
+This also stops pictures from outside, which tell the sender who opened the message and when. `page().pictures` names them (`From::Outside`; `tiny` ones are mostly only for that), and gives those that are attached (`From::Attached(id)`, the `id` of an `Attachment`).
 
 ### The new part of an answer
 
@@ -251,7 +251,7 @@ Errors and problems have a `code()` that never changes, and print as `code: deta
 | `fields` 10,000, `header` 1 MiB | header fields in all parts; the header of one part |
 | `imap::Limits`: `message` 100 MiB, `answer` 200 MiB | one message; all that comes for one `Ask` |
 
-**Memory**: mostly twice the size of the message with its bytes; the worst made for this, 100 MB of HTML in single raw letters, took nine times its size, 0.9 GB, and 2 seconds. If strangers can send you as much as they like, read one at a time or set the limits lower.
+**Memory**: mostly twice the size of the message with its bytes; the worst made for this, 100 MB of HTML full of `€` in Windows-1252, took nine times its size, 0.9 GB, and 2 seconds. If strangers can send you as much as they like, read one at a time or set the limits lower.
 
 ## Tried, and never tried
 
