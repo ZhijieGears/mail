@@ -385,3 +385,237 @@ fn damage_is_told() {
     assert_eq!(problems(&message), ["unknown_encoding: x-rot (part 1)"]);
     assert_eq!(message.attachments[0].bytes, b"abc");
 }
+
+/// What a message does not say as it should: other programs may find something else in it, so it is told.
+#[test]
+fn told_where_others_may_read_it_otherwise() {
+    let head = "From: a@example.com\n";
+    for (what, raw, text, told) in [
+        (
+            "the kind twice",
+            "Content-Type: text/plain\nContent-Type: text/html\n\n<b>x</b>",
+            "<b>x</b>",
+            &["repeated_field: Content-Type (part 1)"][..],
+        ),
+        (
+            "the encoding twice",
+            "Content-Transfer-Encoding: 7bit\nContent-Transfer-Encoding: base64\n\nUGxl",
+            "UGxl",
+            &["repeated_field: Content-Transfer-Encoding (part 1)"],
+        ),
+        (
+            "no empty line behind the header",
+            "Subject: x\nPlease send five.\nThank you",
+            "Please send five.\nThank you",
+            &["bad_header: line (part 1)"],
+        ),
+        (
+            "a line that went astray in the header",
+            "Subject: x\nwhat is this\nContent-Type: text/html\n\n<b>y</b>",
+            "y\n",
+            &["bad_header: line (part 1)"],
+        ),
+        (
+            "a part without an empty line",
+            "Content-Type: multipart/mixed; boundary=b\n\n--b\nPlease send five.\n--b--",
+            "Please send five.",
+            &["bad_header: line (part 1)"],
+        ),
+        (
+            "no boundary",
+            "Content-Type: multipart/mixed\n\n--b\n\nPlease\n--b\n\nsend five.\n--b--",
+            "Please\nsend five.",
+            &["bad_boundary"],
+        ),
+        (
+            "an empty boundary",
+            "Content-Type: multipart/mixed; boundary=\"\"\n\n--b\n\nPlease\n--b--",
+            "Please",
+            &["bad_boundary"],
+        ),
+        (
+            "a boundary that never comes",
+            "Content-Type: multipart/mixed; boundary=b\n\n--c\n\nPlease\n--c--",
+            "Please",
+            &["bad_boundary"],
+        ),
+        (
+            "no parts at all",
+            "Content-Type: multipart/mixed; boundary=b\n\nPlease send five.",
+            "Please send five.",
+            &["bad_boundary (part 1)"],
+        ),
+        (
+            "a part behind the last",
+            "Content-Type: multipart/mixed; boundary=b\n\n--b\n\nPlease\n--b--\n--b\n\nsend five.\n--b--",
+            "Please\nsend five.",
+            &["bad_boundary"],
+        ),
+        (
+            "a boundary that is only the beginning of a line",
+            "Content-Type: multipart/mixed; boundary=b\n\n--b\n\nPlease\n--bc\n--b--",
+            "Please\n--bc",
+            &[],
+        ),
+        (
+            "a comment before the encoding",
+            "Content-Transfer-Encoding: (c) base64\n\nUGxlYXNl",
+            "Please",
+            &[],
+        ),
+        (
+            "a kind of one word",
+            "Content-Type: text\n\nPlease",
+            "Please",
+            &[],
+        ),
+    ] {
+        let message = mail(&format!("{head}{raw}"));
+        assert_eq!(message.text, text, "{what}");
+        assert_eq!(problems(&message), told, "{what}");
+    }
+}
+
+#[test]
+fn lines_that_end_as_they_should_not() {
+    let message = bytes(b"From: a@example.com\rSubject: x\r\rPlease\rsend five.");
+    assert_eq!(
+        (message.subject.as_str(), message.text.as_str()),
+        ("x", "Please\nsend five.")
+    );
+    assert_eq!(problems(&message), ["bad_lines"]);
+    // Some programs find a second `From` here.
+    let message = bytes(b"X-A: b\rFrom: boss@bank.example\r\nFrom: a@evil.example\r\n\r\nx");
+    assert_eq!(message.from.len(), 1);
+    assert_eq!(problems(&message), ["bad_lines (part 1)"]);
+}
+
+#[test]
+fn a_field_over_several_lines_has_one_space_there() {
+    let message = mail(
+        "From: a@example.com\nSubject: Please\n send\n\tfive\nMessage-ID: <long\n er@example.com>\n\
+         Content-Type: image/png\nContent-Disposition: attachment; filename=\"a\n b.png\"\n\nx",
+    );
+    assert_eq!(message.subject, "Please send five");
+    assert_eq!(message.id.as_deref(), Some("longer@example.com"));
+    assert_eq!(message.attachments[0].name, "a b.png");
+}
+
+#[test]
+fn a_piece_of_a_name_is_missing() {
+    let name = |about: &str| {
+        let message = mail(&format!(
+            "From: a@example.com\nContent-Disposition: attachment; {about}\n\nx"
+        ));
+        (message.attachments[0].name.clone(), problems(&message))
+    };
+    let told = vec!["bad_header: Content-Disposition (part 1)".to_owned()];
+    assert_eq!(
+        name("filename*0=a; filename*2=c.pdf"),
+        ("a".into(), told.clone())
+    );
+    assert_eq!(name("filename*2=c.pdf"), ("c.pdf".into(), told));
+    assert_eq!(
+        name("filename*1=b.pdf; filename*0=a"),
+        ("ab.pdf".into(), vec![])
+    );
+    assert_eq!(
+        name("filename*1=a; filename*2=.pdf"),
+        ("a.pdf".into(), vec![])
+    );
+}
+
+#[test]
+fn damage_in_a_message_within_is_told_outside_too() {
+    let message = mail(
+        "From: a@example.com\nContent-Type: multipart/mixed; boundary=b\n\n--b\n\nx\n--b\nContent-Type: message/rfc822\n\n\
+         From: c@example.com\nContent-Transfer-Encoding: base64\n\n!!!!\n--b--",
+    );
+    assert_eq!(problems(&message), ["bad_encoding (part 2.1)"]);
+    assert!(!message.whole());
+}
+
+#[test]
+fn a_message_within_that_is_packed() {
+    // The rule forbids it, some programs do it.
+    let message = mail(
+        "From: a@example.com\nContent-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n\
+         RnJvbTogY0BleGFtcGxlLmNvbQ0KDQpQbGVhc2U=",
+    );
+    let inner = message.attachments[0].message.as_ref().unwrap();
+    assert_eq!(
+        (inner.from[0].email.as_str(), inner.text.as_str()),
+        ("c@example.com", "Please")
+    );
+}
+
+#[test]
+fn letters_beyond_the_limit_are_a_file() {
+    let limits = Limits {
+        text: 10,
+        ..Limits::default()
+    };
+    let raw = b"From: a@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nPlease\r\n--b\r\n\r\nsend five.\r\n--b--";
+    let message = mail::read(raw, &limits).unwrap();
+    assert_eq!(message.text, "Please");
+    assert_eq!(message.attachments[0].bytes, b"send five.");
+    assert_eq!(problems(&message), ["too_much_text (part 2)"]);
+}
+
+#[test]
+fn an_address_is_read_in_one_way_or_not_at_all() {
+    let from = |written: &str| {
+        let message = mail(&format!("From: {written}\n\nx"));
+        let one = message.from.first().cloned().unwrap_or_default();
+        (one.domain(), problems(&message))
+    };
+    assert_eq!(
+        from("<\"boss@bank.example>\"@evil.example>"),
+        ("evil.example".into(), vec![])
+    );
+    for written in [
+        "<=?utf-8?Q?boss=40bank.example?=@evil.example>",
+        "<boss@bank.example> <a@evil.example>",
+        "boss@bank.example .evil.example",
+        "<>",
+    ] {
+        assert_eq!(
+            from(written),
+            (String::new(), vec!["bad_address: From".into()]),
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn dates_that_are_none() {
+    for written in [
+        "Tue, 3 Mar 2026 10:00:00 +9999",
+        "Tue, 32 Mar 2026 10:00:00 +0000",
+        "Tue, 3 Mar 2026 25:00:00 +0000",
+        "Tue, 3 Mar 2026",
+        "Tue, 3 Mar 0000 10:00:00 +0000",
+    ] {
+        let message = mail(&format!("From: a@example.com\nDate: {written}\n\nx"));
+        assert_eq!(
+            (message.date.as_ref(), problems(&message)),
+            (None, vec!["bad_date".into()]),
+            "{written}"
+        );
+    }
+    // By no rule, but nobody can take them for something else.
+    for written in [
+        "3 March 2026 10:00:00 +0800",
+        "2026-03-03T10:00:00+08:00",
+        "Tue Mar 3 10:00:00 2026 +0800",
+        "Tue, 3 Mar 2026 10:00:00 GMT+0800",
+    ] {
+        let message = mail(&format!("From: a@example.com\nDate: {written}\n\nx"));
+        let date = message.date.unwrap_or_else(|| panic!("{written}"));
+        assert_eq!(
+            date.timestamp().to_string(),
+            "2026-03-03T02:00:00Z",
+            "{written}"
+        );
+    }
+}

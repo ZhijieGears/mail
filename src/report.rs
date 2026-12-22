@@ -162,12 +162,7 @@ impl Message {
             .find_map(|one: &Attachment| match one.kind.as_str() {
                 "message/rfc822" | "message/global" => one.message.as_deref().cloned(),
                 "text/rfc822-headers" | "message/global-headers" => {
-                    let limits = Limits::default();
-                    let mut room = Room {
-                        left: limits.decoded,
-                        limits,
-                    };
-                    internet(&one.bytes, &mut room).ok()
+                    internet(&one.bytes, &mut Room::new(&Limits::default())).ok()
                 }
                 _ => None,
             });

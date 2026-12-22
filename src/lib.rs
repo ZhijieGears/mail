@@ -4,16 +4,19 @@
     doc = "Reads e-mail that comes in. The whole page needs all features."
 )]
 
+mod address;
 mod answer;
 mod checked;
 mod common;
 mod css;
+mod date;
 mod error;
 mod html;
 #[cfg(feature = "imap")]
 pub mod imap;
 mod letters;
 mod message;
+mod mime;
 mod name;
 #[cfg(feature = "outlook")]
 mod outlook;

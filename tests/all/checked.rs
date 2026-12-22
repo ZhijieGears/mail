@@ -152,3 +152,22 @@ fn two_senders_are_none() {
         assert_eq!(message.checked("mx").sender, Sender::Unsaid, "{from}");
     }
 }
+
+#[test]
+fn a_user_named_in_a_signature_is_not_who_signed() {
+    let of = |what: &str| {
+        checked(
+            &format!("Authentication-Results: mx.example.net; dkim=pass {what}\n"),
+            "mx.example.net",
+        )
+        .sender
+    };
+    assert_eq!(
+        of("header.d=evil.example header.i=x@example.com"),
+        Sender::Unsaid
+    );
+    assert_eq!(
+        of("header.i=x@example.com"),
+        Sender::True("example.com".to_owned())
+    );
+}

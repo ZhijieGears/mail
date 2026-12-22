@@ -103,17 +103,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashify"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
 name = "html5gum"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -178,24 +167,11 @@ dependencies = [
  "base64",
  "cfb",
  "chardetng",
+ "encodify",
  "encoding_rs",
  "html5gum",
  "jiff",
- "mail-parser",
  "memchr",
-]
-
-[[package]]
-name = "mail-parser"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6379255df2007202a5aa9999f2fccbff6d74607e04a5692d708eda01c366a1c7"
-dependencies = [
- "encodify",
- "encoding_rs",
- "hashify",
- "memchr",
- "simdutf8",
 ]
 
 [[package]]

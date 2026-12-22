@@ -242,6 +242,19 @@ fn body(props: &mut Props, message: &mut Message, room: &mut Room) {
             Err(what) => message.tell(what, ""),
         }
     }
+    let html = html.filter(|html| {
+        let fits = room.text(html.text.len());
+        if !fits {
+            message.tell(Trouble::TooMuchText, "");
+        }
+        fits
+    });
+    if let Some(text) = &mut text
+        && !room.text(text.len())
+    {
+        message.tell(Trouble::TooMuchText, "");
+        text.clear();
+    }
     if let Some(html) = html {
         if html.broken {
             message.tell(Trouble::BrokenLetters, "");

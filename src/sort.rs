@@ -3,8 +3,8 @@
 use jiff::ZonedDateTime;
 use memchr::memmem;
 
+use crate::date::date_of;
 use crate::message::Message;
-use crate::read::date_of;
 use crate::report::{Doing, Report};
 use crate::words::{ANSWER, AWAY, FAILED, FORWARD};
 

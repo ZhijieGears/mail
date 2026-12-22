@@ -1,17 +1,14 @@
 //! From the bytes of a message to what it says.
 
-use jiff::civil;
-use jiff::tz::{Offset, TimeZone};
-use mail_parser::{
-    Address as Heard, AddressList, DecodeProblems, HeaderForm, HeaderName, MessageParser,
-    MessagePart, MessageRef, PartFlags, PartKind,
-};
+use std::borrow::Cow;
 
-use crate::checked::uncomment;
+use crate::address;
+use crate::date::date_of;
 use crate::error::{Error, Trouble};
 use crate::html;
 use crate::letters;
-use crate::message::{Address, Attachment, Field, Message, Place};
+use crate::message::{Attachment, Field, Message, Place};
+use crate::mime::{self, Encoding, Head, Made, Part, Views, Written};
 use crate::name;
 use crate::params::Kind;
 
@@ -19,10 +16,12 @@ use crate::params::Kind;
 /// it is an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes of the message. 100 MiB.
+    /// Bytes of the message. 50 MiB: mail servers let 25 to 50 through.
     pub input: usize,
-    /// Bytes of all parts together once unpacked. A message within a message counts again. 200 MiB.
+    /// Bytes of all parts together once unpacked. A message within a message counts again. 100 MiB.
     pub decoded: usize,
+    /// Bytes of the letters among them, as text and as HTML. 8 MiB. One beyond it is not read, but given as a file.
+    pub text: usize,
     /// How deep parts and messages stand within others, from 1 to 100. 30.
     pub depth: usize,
     /// How many parts there are, those of messages within it too. 2000.
@@ -36,8 +35,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            input: 100 << 20,
-            decoded: 200 << 20,
+            input: 50 << 20,
+            decoded: 100 << 20,
+            text: 8 << 20,
             depth: 30,
             parts: 2000,
             fields: 10_000,
@@ -57,10 +57,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Message, Error> {
     if bytes.len() > limits.input {
         return Err(Error::TooLarge);
     }
-    let mut room = Room {
-        left: limits.decoded,
-        limits: *limits,
-    };
+    let mut room = Room::new(limits);
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         #[cfg(feature = "outlook")]
         return crate::outlook::msg(bytes, &mut room);
@@ -76,43 +73,68 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Message, Error> {
     internet(bytes, &mut room)
 }
 
-/// What may still be unpacked.
+/// What may still be read.
 #[derive(Debug)]
 pub(crate) struct Room {
-    pub(crate) left: usize,
     pub(crate) limits: Limits,
+    /// Bytes to be unpacked.
+    left: usize,
+    /// Bytes of letters.
+    text: usize,
+    pub(crate) parts: usize,
+    pub(crate) fields: usize,
+    /// How many messages are open around the one that is being read.
+    pub(crate) deep: usize,
 }
 
 impl Room {
-    pub(crate) fn take(&mut self, bytes: usize) -> bool {
-        match self.left.checked_sub(bytes) {
-            Some(left) => {
-                self.left = left;
-                true
-            }
-            None => false,
+    pub(crate) fn new(limits: &Limits) -> Self {
+        let limits = Limits {
+            // Each goes deeper in the memory of the program.
+            depth: limits.depth.clamp(1, 100),
+            ..*limits
+        };
+        Self {
+            limits,
+            left: limits.decoded,
+            text: limits.text,
+            parts: limits.parts,
+            fields: limits.fields,
+            deep: 0,
         }
+    }
+
+    pub(crate) fn take(&mut self, bytes: usize) -> bool {
+        let left = self.left.checked_sub(bytes);
+        self.left = left.unwrap_or(self.left);
+        left.is_some()
+    }
+
+    /// The same for a letter.
+    pub(crate) fn text(&mut self, bytes: usize) -> bool {
+        let left = self.text.checked_sub(bytes);
+        self.text = left.unwrap_or(self.text);
+        left.is_some()
     }
 }
 
 /// Reads a message as the Internet writes them.
 pub(crate) fn internet(bytes: &[u8], room: &mut Room) -> Result<Message, Error> {
     let bytes = start(bytes);
-    let limits = room.limits;
-    let parser = MessageParser::new()
-        .unknown_headers(HeaderForm::Raw)
-        .max_depth(limits.depth.clamp(1, 100))
-        .max_parts(limits.parts)
-        .max_headers(limits.fields)
-        .max_header_size(limits.header);
-    let parsed = parser.parse(bytes).ok_or(Error::NotMail)?;
-    let root = parsed.root();
-    if !root.headers().iter().any(|header| known(header.raw_name())) {
+    // Very old programs end a line with `\r` alone.
+    let turned = (memchr::memchr(b'\n', bytes).is_none() && bytes.contains(&b'\r')).then(|| {
+        let turn = |byte: &u8| if *byte == b'\r' { b'\n' } else { *byte };
+        bytes.iter().map(turn).collect::<Vec<u8>>()
+    });
+    let head = mime::head(turned.as_deref().unwrap_or(bytes), room);
+    if !head.fields.iter().any(|field| mime::known(field.name)) {
         return Err(Error::NotMail);
     }
-    let full = parsed.parts().len() >= limits.parts;
-    let mut reader = Reader { room, full };
-    Ok(reader.message(root, "", None))
+    let mut message = Reader { room }.message(&head, "", None);
+    if turned.is_some() {
+        message.tell(Trouble::BadLines, "");
+    }
+    Ok(message)
 }
 
 /// Leaves out what some programs put before a message: a byte order mark, empty lines, the line a mailbox file has.
@@ -122,43 +144,16 @@ fn start(mut bytes: &[u8]) -> &[u8] {
         bytes = rest;
     }
     if bytes.starts_with(b"From ") || bytes.starts_with(b">From ") {
-        let end = bytes.iter().position(|byte| *byte == b'\n');
-        bytes = bytes
-            .get(end.map_or(bytes.len(), |end| end + 1)..)
-            .unwrap_or_default();
+        let end = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
+        bytes = bytes.get(end..).unwrap_or_default();
+        bytes = bytes.strip_prefix(b"\r").unwrap_or(bytes);
+        bytes = bytes.strip_prefix(b"\n").unwrap_or(bytes);
     }
     bytes
 }
 
-/// Whether this is a header field that messages have. One is enough to call it a message.
-fn known(name: &str) -> bool {
-    const NAMES: [&str; 16] = [
-        "from",
-        "to",
-        "cc",
-        "subject",
-        "date",
-        "message-id",
-        "received",
-        "return-path",
-        "sender",
-        "reply-to",
-        "mime-version",
-        "content-type",
-        "delivered-to",
-        "references",
-        "in-reply-to",
-        "bcc",
-    ];
-    NAMES
-        .iter()
-        .any(|one| one.eq_ignore_ascii_case(name.trim()))
-}
-
 struct Reader<'r> {
     room: &'r mut Room,
-    /// There were as many parts as are allowed.
-    full: bool,
 }
 
 /// What a message is made of while it is read.
@@ -183,20 +178,19 @@ enum Around {
 }
 
 impl Reader<'_> {
-    fn message(&mut self, from: MessageRef<'_>, number: &str, hint: Option<&str>) -> Message {
+    fn message(&mut self, head: &Head<'_>, number: &str, hint: Option<&str>) -> Message {
         let mut message = Message::default();
+        let mut root = mime::parts(head, number, self.room);
+        // What says no character set will be in the same as what does.
         let mut body = Body {
-            hint: charset_of(from).or_else(|| hint.map(str::to_owned)),
+            hint: root.charset().or(hint).map(str::to_owned),
             ..Body::default()
         };
-        self.head(from, &mut message, number, body.hint.as_deref());
-        let root = from.root_part();
-        let first = if matches!(root.kind(), PartKind::Multipart) {
-            number.to_owned()
-        } else {
-            join(number, 1)
-        };
-        self.part(root, &first, Around::Nothing, &mut message, &mut body);
+        for what in &head.told {
+            message.tell(what.clone(), &root.number);
+        }
+        fields(&head.fields, &mut message, number, body.hint.as_deref());
+        self.part(&mut root, Around::Nothing, &mut message, &mut body);
         if !body.plain && !body.pages && !body.html.trim().is_empty() {
             // Beside the HTML there is an empty text: the letter is in the HTML only.
             body.text = html::page(&body.html).text;
@@ -204,7 +198,7 @@ impl Reader<'_> {
         message.text = body.text;
         // PGP without MIME: the letter itself is packed text.
         if message.text.contains("-----BEGIN PGP MESSAGE-----") {
-            message.tell(Trouble::Encrypted, &first);
+            message.tell(Trouble::Encrypted, &root.number);
         }
         #[cfg(feature = "outlook")]
         if message.text.trim().is_empty() {
@@ -233,232 +227,88 @@ impl Reader<'_> {
         message
     }
 
-    fn head(
-        &mut self,
-        from: MessageRef<'_>,
-        message: &mut Message,
-        number: &str,
-        hint: Option<&str>,
-    ) {
-        let mut told = false;
-        let mut date = 0;
-        for header in from.headers().iter() {
-            let name = header.raw_name().trim();
-            let (clean, other) = letters::clean(header.raw_value(), hint);
-            told |= other;
-            let list = |all: &mut Vec<Address>, message: &mut Vec<Trouble>, field: &'static str| {
-                let parsed = HeaderForm::Addresses.parse(&clean);
-                if !all.is_empty() {
-                    message.push(Trouble::RepeatedField(field));
-                }
-                let good = parsed
-                    .value()
-                    .as_address()
-                    .is_none_or(|found| addresses(found, all));
-                if !good {
-                    message.push(Trouble::BadAddress(field));
-                }
-            };
-            let ids = |all: &mut Vec<String>| {
-                let parsed = HeaderForm::MessageIds.parse(&clean);
-                if let Some(found) = parsed.value().as_text_list() {
-                    all.extend(found.iter().map(tidy).filter(|id| !id.is_empty()));
-                }
-            };
-            let text = || {
-                let parsed = HeaderForm::Text.parse(&clean);
-                tidy(parsed.value().as_text().unwrap_or_default())
-            };
-            let mut troubles = Vec::new();
-            match name.to_ascii_lowercase().as_str() {
-                "from" => list(&mut message.from, &mut troubles, "From"),
-                "sender" => {
-                    let mut all = Vec::new();
-                    list(&mut all, &mut troubles, "Sender");
-                    if message.sender.is_none() {
-                        message.sender = all.into_iter().next();
-                    } else {
-                        troubles.push(Trouble::RepeatedField("Sender"));
-                    }
-                }
-                "reply-to" => list(&mut message.reply_to, &mut troubles, "Reply-To"),
-                "to" => list(&mut message.to, &mut troubles, "To"),
-                "cc" => list(&mut message.cc, &mut troubles, "Cc"),
-                "bcc" => list(&mut message.bcc, &mut troubles, "Bcc"),
-                "subject" => {
-                    if message.subject.is_empty() {
-                        message.subject = text();
-                    } else {
-                        troubles.push(Trouble::RepeatedField("Subject"));
-                    }
-                }
-                "date" => {
-                    date += 1;
-                    if date == 1 {
-                        message.date = date_of(&String::from_utf8_lossy(&clean));
-                        if message.date.is_none() {
-                            troubles.push(Trouble::BadDate);
-                        }
-                    } else {
-                        troubles.push(Trouble::RepeatedField("Date"));
-                    }
-                }
-                "message-id" => {
-                    let mut all = Vec::new();
-                    ids(&mut all);
-                    if message.id.is_none() {
-                        message.id = all.into_iter().next();
-                    } else {
-                        troubles.push(Trouble::RepeatedField("Message-ID"));
-                    }
-                }
-                "in-reply-to" => ids(&mut message.in_reply_to),
-                "references" => ids(&mut message.references),
-                _ => {}
-            }
-            message.fields.push(Field {
-                name: name.to_owned(),
-                value: text(),
-            });
-            for what in troubles {
-                message.tell(what, number);
-            }
-        }
-        if told {
-            message.tell(Trouble::OtherLetters("header"), number);
-        }
-    }
-
     fn part(
         &mut self,
-        part: MessagePart<'_>,
-        number: &str,
+        part: &mut Part<'_>,
         around: Around,
         message: &mut Message,
         body: &mut Body,
     ) {
-        let flags = part.flags();
-        if flags.contains(PartFlags::UNTERMINATED) {
-            message.tell(Trouble::CutShort, number);
+        let how = part.about(body.hint.as_deref());
+        for what in std::mem::take(&mut part.told) {
+            message.tell(what, &part.number);
         }
-        if flags.contains(PartFlags::FALLBACK_DELIMITER) {
-            message.tell(Trouble::BadBoundary, number);
-        }
-        if flags.intersects(PartFlags::NESTING_LIMIT | PartFlags::LIMIT_REACHED) {
-            let what = if self.full {
-                Trouble::TooManyParts
-            } else {
-                Trouble::TooDeep
-            };
-            message.tell(what, number);
-        }
-        if flags.contains(PartFlags::HEADER_LIMIT) {
-            message.tell(Trouble::TooMuchHeader, number);
-        }
-        let (kind, told) = kind(part, body.hint.as_deref());
-        if told {
-            message.tell(Trouble::OtherLetters("header"), number);
-        }
-        if matches!(part.kind(), PartKind::Multipart) {
-            let inside = match kind.name.as_str() {
+        if let Made::Parts(parts) = &mut part.made {
+            let inside = match part.kind.name.as_str() {
                 "multipart/alternative" => Around::Alternative,
                 "multipart/signed" => Around::Signed,
                 "multipart/report" => Around::Report,
                 "multipart/encrypted" => {
-                    message.tell(Trouble::Encrypted, number);
+                    message.tell(Trouble::Encrypted, &part.number);
                     Around::Nothing
                 }
                 _ => Around::Nothing,
             };
-            let mut at = 0;
-            for child in part.children() {
-                at += 1;
-                let inside = if inside == Around::Signed && at == 1 {
+            for (at, child) in parts.iter_mut().enumerate() {
+                let inside = if inside == Around::Signed && at == 0 {
                     Around::Nothing
                 } else {
                     inside
                 };
-                self.part(child, &join(number, at), inside, message, body);
+                self.part(child, inside, message, body);
             }
             return;
         }
-        let is_letter = part.is_text() && (part.in_text_body() || part.in_html_body());
-        if is_letter {
-            self.letter(part, number, &kind, message, body);
-            return;
+        let (bytes, trouble) = unpack(part.body, &part.encoding);
+        if let Some(what) = trouble {
+            message.tell(what, &part.number);
         }
-        self.attachment(part, number, kind, around, message, body);
-    }
-
-    /// The bytes of a part, unpacked; none if there is no more room.
-    fn bytes(&mut self, part: MessagePart<'_>, number: &str, message: &mut Message) -> Vec<u8> {
-        if !self.room.take(part.decoded_len()) {
-            message.tell(Trouble::TooMuchContent, number);
-            return Vec::new();
-        }
-        let (bytes, problems) = part.decoded_checked();
-        if problems.contains(DecodeProblems::MALFORMED_TRANSFER_ENCODING) {
-            message.tell(Trouble::BadEncoding, number);
-        }
-        if problems.contains(DecodeProblems::UNKNOWN_TRANSFER_ENCODING) {
-            let how = part.content_transfer_encoding().unwrap_or_default().trim();
-            let how = how.to_ascii_lowercase();
-            if matches!(how.as_str(), "x-uuencode" | "uuencode" | "x-uue" | "uue") {
-                if let Some(bytes) = uudecode(&bytes) {
-                    return bytes;
-                }
-                message.tell(Trouble::BadEncoding, number);
-            } else {
-                message.tell(
-                    Trouble::UnknownEncoding(how.chars().take(40).collect()),
-                    number,
-                );
+        if part.views != Views::default() {
+            if self.room.text(bytes.len()) {
+                self.letter(part, &bytes, message, body);
+                return;
             }
+            // It is not lost, but nobody has to read it as a letter.
+            message.tell(Trouble::TooMuchText, &part.number);
         }
-        bytes.into_owned()
+        self.attachment(part, bytes, how, around, message, body);
     }
 
     /// A part that is the letter itself, or a piece of it.
-    fn letter(
-        &mut self,
-        part: MessagePart<'_>,
-        number: &str,
-        kind: &Kind,
-        message: &mut Message,
-        body: &mut Body,
-    ) {
-        let bytes = self.bytes(part, number, message);
-        let is_html = matches!(part.kind(), PartKind::Html);
-        let named = kind.get("charset").map(str::to_owned);
+    fn letter(&mut self, part: &Part<'_>, bytes: &[u8], message: &mut Message, body: &mut Body) {
+        if !self.room.take(bytes.len()) {
+            message.tell(Trouble::TooMuchContent, &part.number);
+            return;
+        }
+        let is_html = part.kind.name == "text/html";
+        let named = part.kind.get("charset").map(str::to_owned);
         let label = named.or_else(|| {
             if is_html {
-                letters::of_html(&bytes)
+                letters::of_html(bytes)
             } else {
                 None
             }
         });
-        let read = letters::read(&bytes, label.as_deref(), body.hint.as_deref());
+        let read = letters::read(bytes, label.as_deref(), body.hint.as_deref());
         if read.other {
-            message.tell(Trouble::OtherLetters(read.used), number);
+            message.tell(Trouble::OtherLetters(read.used), &part.number);
         }
         if read.broken {
-            message.tell(Trouble::BrokenLetters, number);
+            message.tell(Trouble::BrokenLetters, &part.number);
         }
         if is_html {
-            if part.in_text_body() {
+            if part.views.plain {
                 append(&mut body.text, &html::page(&read.text).text);
                 body.pages = true;
             }
             append(&mut body.html, &read.text);
         } else {
-            let flowed = kind
-                .get("format")
-                .is_some_and(|how| how.trim().eq_ignore_ascii_case("flowed"));
-            let text = if flowed {
-                let close = kind
-                    .get("delsp")
-                    .is_some_and(|how| how.trim().eq_ignore_ascii_case("yes"));
-                unflow(&read.text, close)
+            let is = |name: &str, value: &str| {
+                let said = part.kind.get(name);
+                said.is_some_and(|how| how.trim().eq_ignore_ascii_case(value))
+            };
+            let text = if is("format", "flowed") {
+                unflow(&read.text, is("delsp", "yes"))
             } else {
                 read.text
             };
@@ -469,18 +319,16 @@ impl Reader<'_> {
 
     fn attachment(
         &mut self,
-        part: MessagePart<'_>,
-        number: &str,
-        kind: Kind,
+        part: &mut Part<'_>,
+        bytes: Cow<'_, [u8]>,
+        how: Option<Kind>,
         around: Around,
         message: &mut Message,
         body: &Body,
     ) {
-        let (disposition, told) = about(part, HeaderName::ContentDisposition, body.hint.as_deref());
-        if told {
-            message.tell(Trouble::OtherLetters("header"), number);
-        }
-        let written = disposition
+        let number = part.number.as_str();
+        let kind = std::mem::take(&mut part.kind);
+        let written = how
             .as_ref()
             .and_then(|how| how.get("filename").or_else(|| how.get("name")))
             .or_else(|| kind.get("name").or_else(|| kind.get("filename")))
@@ -492,55 +340,56 @@ impl Reader<'_> {
             Around::Report if report(&kind.name) => Place::Report,
             Around::Report | Around::Nothing => Place::File,
         };
-        let inline = disposition.as_ref().is_some_and(|how| how.name == "inline");
+        let inline = how.as_ref().is_some_and(|how| how.name == "inline");
         if place == Place::File && inline && kind.name.starts_with("image/") {
             place = Place::Within;
         }
-        let nested = part.nested();
-        let (bytes, inner) = match nested {
-            Some(nested) => {
-                let raw = nested.raw();
-                let bytes = if self.room.take(raw.len()) {
-                    raw.to_vec()
-                } else {
-                    message.tell(Trouble::TooMuchContent, number);
-                    Vec::new()
-                };
-                let inner = self.message(nested, number, body.hint.as_deref());
-                (bytes, Some(Box::new(inner)))
+        let mut inner = None;
+        if matches!(kind.name.as_str(), "message/rfc822" | "message/global") {
+            if self.room.deep + 1 >= self.room.limits.depth {
+                message.tell(Trouble::TooDeep, number);
+            } else {
+                self.room.deep += 1;
+                let head = mime::head(start(&bytes), self.room);
+                let found = self.message(&head, number, body.hint.as_deref());
+                self.room.deep -= 1;
+                // Whoever asks whether all of it was read asks for this too.
+                for problem in &found.problems {
+                    if problem.what.loses() {
+                        message.tell(problem.what.clone(), &problem.part);
+                    }
+                }
+                inner = Some(Box::new(found));
             }
-            None => (self.bytes(part, number, message), None),
+        }
+        let bytes = if self.room.take(bytes.len()) {
+            bytes.into_owned()
+        } else {
+            message.tell(Trouble::TooMuchContent, number);
+            Vec::new()
         };
         match kind.name.as_str() {
             "application/pkcs7-mime" | "application/x-pkcs7-mime" => {
-                let signed = kind
-                    .get("smime-type")
-                    .is_some_and(|how| how.eq_ignore_ascii_case("signed-data"));
-                let certificates = kind
-                    .get("smime-type")
-                    .is_some_and(|how| how.eq_ignore_ascii_case("certs-only"));
-                if !certificates {
-                    message.tell(
-                        if signed {
-                            Trouble::Sealed
-                        } else {
-                            Trouble::Encrypted
-                        },
-                        number,
-                    );
+                let is = |what: &str| {
+                    let said = kind.get("smime-type");
+                    said.is_some_and(|how| how.eq_ignore_ascii_case(what))
+                };
+                if is("signed-data") {
+                    message.tell(Trouble::Sealed, number);
+                } else if !is("certs-only") {
+                    message.tell(Trouble::Encrypted, number);
                 }
             }
             "message/partial" | "message/external-body" => message.tell(Trouble::Elsewhere, number),
             _ => {}
         }
-        let id = part.content_id().map(tidy).filter(|id| !id.is_empty());
         let attachment = Attachment {
             part: number.to_owned(),
             name: name::safe(&written),
             written,
             kind: kind.name,
             about: kind.about,
-            id,
+            id: part.id.take(),
             place,
             bytes,
             message: inner,
@@ -554,11 +403,117 @@ impl Reader<'_> {
     }
 }
 
-fn join(above: &str, at: usize) -> String {
-    if above.is_empty() {
-        at.to_string()
-    } else {
-        format!("{above}.{at}")
+/// The bytes of a part as they were before they were packed.
+fn unpack<'a>(body: &'a [u8], how: &Encoding) -> (Cow<'a, [u8]>, Option<Trouble>) {
+    match how {
+        Encoding::Plain => (Cow::Borrowed(body), None),
+        Encoding::Base64 => {
+            let mut out = Vec::new();
+            match encodify::base64::MIME.decode_append(body, &mut out) {
+                Ok(_) => (Cow::Owned(out), None),
+                Err(_) => (
+                    Cow::Owned(letters::sixty_four(body)),
+                    Some(Trouble::BadEncoding),
+                ),
+            }
+        }
+        Encoding::Quoted => match encodify::qp::BODY.strict().decode(body) {
+            Ok(out) => (out, None),
+            Err(_) => (
+                encodify::qp::BODY
+                    .decode(body)
+                    .unwrap_or(Cow::Borrowed(body)),
+                Some(Trouble::BadEncoding),
+            ),
+        },
+        Encoding::Uu => match uudecode(body) {
+            Some(out) => (Cow::Owned(out), None),
+            None => (Cow::Borrowed(body), Some(Trouble::BadEncoding)),
+        },
+        Encoding::Unknown(how) => (
+            Cow::Borrowed(body),
+            Some(Trouble::UnknownEncoding(how.clone())),
+        ),
+    }
+}
+
+/// The fields a message has once, but for those of its parts.
+const ONCE: [&str; 11] = [
+    "From",
+    "Sender",
+    "Reply-To",
+    "To",
+    "Cc",
+    "Bcc",
+    "Subject",
+    "Date",
+    "Message-ID",
+    "In-Reply-To",
+    "References",
+];
+
+/// Reads the header of a message. Of a field that may be there once the first counts; lists of addresses and ids are
+/// put together.
+fn fields(all: &[Written<'_>], message: &mut Message, number: &str, hint: Option<&str>) {
+    let mut other = false;
+    let mut seen: Vec<&'static str> = Vec::new();
+    for field in all {
+        let (clean, told) = letters::clean(&field.value, hint);
+        other |= told;
+        let value = tidy(&letters::words(&clean));
+        let known = ONCE
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(field.name));
+        if let Some(name) = known {
+            let first = !seen.contains(&name);
+            if first {
+                seen.push(name);
+            } else {
+                message.tell(Trouble::RepeatedField(name), number);
+            }
+            let list = match name {
+                "From" => Some(&mut message.from),
+                "Reply-To" => Some(&mut message.reply_to),
+                "To" => Some(&mut message.to),
+                "Cc" => Some(&mut message.cc),
+                "Bcc" => Some(&mut message.bcc),
+                _ => None,
+            };
+            let good = if let Some(list) = list {
+                let (found, good) = address::list(&clean);
+                list.extend(found);
+                good
+            } else if name == "Sender" && first {
+                let (found, good) = address::list(&clean);
+                message.sender = found.into_iter().next();
+                good
+            } else {
+                true
+            };
+            if !good {
+                message.tell(Trouble::BadAddress(name), number);
+            }
+            match name {
+                "Subject" if first => message.subject.clone_from(&value),
+                "Date" if first => {
+                    message.date = date_of(&value);
+                    if message.date.is_none() {
+                        message.tell(Trouble::BadDate, number);
+                    }
+                }
+                "Message-ID" if first => message.id = address::ids(&clean).into_iter().next(),
+                "In-Reply-To" => message.in_reply_to.extend(address::ids(&clean)),
+                "References" => message.references.extend(address::ids(&clean)),
+                _ => {}
+            }
+        }
+        message.fields.push(Field {
+            name: field.name.to_owned(),
+            value,
+        });
+    }
+    if other {
+        message.tell(Trouble::OtherLetters("header"), number);
     }
 }
 
@@ -575,49 +530,8 @@ fn report(kind: &str) -> bool {
     )
 }
 
-/// The character set the first text names: what has none will be in the same.
-fn charset_of(message: MessageRef<'_>) -> Option<String> {
-    message
-        .parts()
-        .take(50)
-        .filter(MessagePart::is_text)
-        .find_map(|part| part.content_type()?.attribute("charset").map(str::to_owned))
-}
-
-/// What a part says it is.
-fn kind(part: MessagePart<'_>, hint: Option<&str>) -> (Kind, bool) {
-    let (found, told) = about(part, HeaderName::ContentType, hint);
-    match found.filter(|kind| kind.name.contains('/')) {
-        Some(kind) => (kind, told),
-        None => {
-            let name = if part.is_message() {
-                "message/rfc822"
-            } else {
-                "text/plain"
-            };
-            let kind = Kind {
-                name: name.to_owned(),
-                ..Kind::default()
-            };
-            (kind, false)
-        }
-    }
-}
-
-fn about(part: MessagePart<'_>, name: HeaderName<'_>, hint: Option<&str>) -> (Option<Kind>, bool) {
-    let Some(header) = part.headers().get(name) else {
-        return (None, false);
-    };
-    let (clean, first) = letters::clean(header.raw_value(), hint);
-    let (mut kind, second) = Kind::read(&clean, hint);
-    for one in &mut kind.about {
-        one.1 = tidy(&one.1);
-    }
-    (Some(kind), first || second.letters)
-}
-
 /// Text of a header on one line, without letters that steer something.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for letter in text.trim().chars() {
         match letter {
@@ -638,84 +552,6 @@ fn percent_name(name: &str) -> String {
     } else {
         name.to_owned()
     }
-}
-
-fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
-    let mut good = true;
-    let mut add = |name: Option<&str>, email: Option<&str>, group: Option<&str>| {
-        let email = tidy(email.unwrap_or_default());
-        let name = tidy(name.unwrap_or_default());
-        // One without a domain is one within an office. A space or a second `@` is none.
-        let fits = email.starts_with('"')
-            || !email.contains([' ', '<', '>', ',']) && email.matches('@').count() < 2;
-        good &= fits && !email.is_empty();
-        if !email.is_empty() || !name.is_empty() {
-            all.push(Address {
-                name: if !fits && name.is_empty() {
-                    email.clone()
-                } else {
-                    name
-                },
-                email: if fits { email } else { String::new() },
-                group: group.map(tidy),
-            });
-        }
-    };
-    for one in found.iter() {
-        match one {
-            Heard::Mailbox(one) => add(one.name(), one.address(), None),
-            Heard::Group(group) => {
-                for one in group.mailboxes() {
-                    add(
-                        one.name(),
-                        one.address(),
-                        Some(group.name().unwrap_or_default()),
-                    );
-                }
-            }
-        }
-    }
-    good
-}
-
-/// A date as RFC 5322 has it, also in its old ways.
-pub(crate) fn date_of(text: &str) -> Option<jiff::ZonedDateTime> {
-    // Comments and space may stand anywhere: `09 (morning) : 55`.
-    let text = uncomment(text);
-    let text: Vec<&str> = text.split(':').map(str::trim).collect();
-    let mut text = text.join(":");
-    // The seconds may be left out.
-    if let Some((_, tail)) = text.split_once(':')
-        && !tail.contains(':')
-    {
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        text.insert_str(text.len() - tail.len() + digits, ":00");
-    }
-    let parsed = HeaderForm::Date.parse(text.as_bytes());
-    parsed.value().as_datetime().as_ref().and_then(when)
-}
-
-fn when(at: &mail_parser::DateTime) -> Option<jiff::ZonedDateTime> {
-    let small = |number: u8| i8::try_from(number).ok();
-    let date = civil::Date::new(
-        i16::try_from(at.year).ok()?,
-        small(at.month)?,
-        small(at.day)?,
-    )
-    .ok()?;
-    // A leap second is the one before.
-    let time = civil::Time::new(
-        small(at.hour)?,
-        small(at.minute)?,
-        small(at.second.min(59))?,
-        0,
-    )
-    .ok()?;
-    let offset = i32::from(at.tz_hour) * 3600 + i32::from(at.tz_minute) * 60;
-    let offset = Offset::from_seconds(if at.tz_before_gmt { -offset } else { offset }).ok()?;
-    TimeZone::fixed(offset)
-        .to_zoned_datetime(date.to_datetime(time))
-        .ok()
 }
 
 /// Puts a piece behind another on a new line.

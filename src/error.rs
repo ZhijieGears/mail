@@ -53,8 +53,13 @@ pub struct Problem {
 pub enum Trouble {
     /// The message ends before its parts do: it was probably cut on the way.
     CutShort,
-    /// The mark between two parts stands where it should not.
+    /// The mark between two parts is not the one the message names, or a part stands behind the last: other programs may
+    /// find other parts.
     BadBoundary,
+    /// Something in a header is no field (`line`), or a piece of a field is missing: other programs may read it otherwise.
+    BadHeader(&'static str),
+    /// Lines of a header end with a `\r` alone: other programs may find other fields.
+    BadLines,
     /// Parts within parts deeper than [`Limits::depth`](crate::Limits::depth): this one was not opened.
     TooDeep,
     /// More parts than [`Limits::parts`](crate::Limits::parts): the rest was not read.
@@ -64,6 +69,9 @@ pub enum Trouble {
     TooMuchHeader,
     /// All parts together are larger than [`Limits::decoded`](crate::Limits::decoded): this one was left empty.
     TooMuchContent,
+    /// More letters than [`Limits::text`](crate::Limits::text): this one is given as a file, or out of a
+    /// file of Outlook not at all.
+    TooMuchText,
     /// Base64 or quoted-printable with something in it that belongs not there. The rest was read.
     BadEncoding,
     /// The bytes are packed in a way nobody knows: they are given as they are.
@@ -96,10 +104,13 @@ impl Trouble {
         match self {
             Self::CutShort => "cut_short",
             Self::BadBoundary => "bad_boundary",
+            Self::BadHeader(_) => "bad_header",
+            Self::BadLines => "bad_lines",
             Self::TooDeep => "too_deep",
             Self::TooManyParts => "too_many_parts",
             Self::TooMuchHeader => "too_much_header",
             Self::TooMuchContent => "too_much_content",
+            Self::TooMuchText => "too_much_text",
             Self::BadEncoding => "bad_encoding",
             Self::UnknownEncoding(_) => "unknown_encoding",
             Self::OtherLetters(_) => "other_letters",
@@ -119,10 +130,13 @@ impl Trouble {
     pub fn loses(&self) -> bool {
         match self {
             Self::CutShort
+            | Self::BadBoundary
+            | Self::BadHeader(_)
             | Self::TooDeep
             | Self::TooManyParts
             | Self::TooMuchHeader
             | Self::TooMuchContent
+            | Self::TooMuchText
             | Self::BadEncoding
             | Self::UnknownEncoding(_)
             | Self::BrokenLetters
@@ -131,7 +145,7 @@ impl Trouble {
             | Self::Elsewhere
             | Self::OtherItem(_)
             | Self::Damaged(_) => true,
-            Self::BadBoundary
+            Self::BadLines
             | Self::OtherLetters(_)
             | Self::RepeatedField(_)
             | Self::BadDate
@@ -148,6 +162,7 @@ impl fmt::Display for Problem {
             Trouble::OtherLetters(what)
             | Trouble::RepeatedField(what)
             | Trouble::BadAddress(what)
+            | Trouble::BadHeader(what)
             | Trouble::Damaged(what) => write!(f, ": {what}")?,
             _ => {}
         }

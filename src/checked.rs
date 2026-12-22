@@ -124,8 +124,14 @@ impl Message {
             }
             // `none`: the domain asks for nothing. Then what follows says it as well.
         }
-        let signed = of("dkim")
-            .any(|check| check.result == "pass" && same(check, &["header.d", "header.i"]));
+        // `header.i` names a user, and only the domain in `header.d` has signed it.
+        let signed = of("dkim").any(|check| {
+            let by = match check.about("header.d") {
+                Some(_) => "header.d",
+                None => "header.i",
+            };
+            check.result == "pass" && same(check, &[by])
+        });
         let sent = of("spf").any(|check| {
             check.result == "pass" && same(check, &["smtp.mailfrom", "envelope-from"])
         });
