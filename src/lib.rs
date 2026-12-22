@@ -5,6 +5,8 @@ mod checked;
 mod common;
 mod error;
 mod html;
+#[cfg(feature = "imap")]
+pub mod imap;
 mod letters;
 mod message;
 mod name;
