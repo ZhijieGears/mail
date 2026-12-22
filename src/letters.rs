@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, GB18030, ISO_2022_JP, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 
+use crate::common;
 use crate::pages::PAGES;
 
 /// How bytes were read as text.
@@ -158,7 +159,12 @@ impl Set {
     fn decode(self, bytes: &[u8]) -> (String, bool) {
         match self {
             Self::Web(set) => {
-                let (text, broken) = set.decode_without_bom_handling(bytes);
+                let bytes = if set == ISO_2022_JP {
+                    Cow::Owned(joined(bytes))
+                } else {
+                    Cow::Borrowed(bytes)
+                };
+                let (text, broken) = set.decode_without_bom_handling(&bytes);
                 (text.into_owned(), broken)
             }
             Self::Page(_, upper) => {
@@ -190,6 +196,28 @@ impl Set {
             _ => false,
         }
     }
+}
+
+/// Japanese of seven bits without the signs that switch to a set and at once to another: programs that put pieces
+/// together leave them, and the standard of the web takes them for damage.
+fn joined(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some((first, tail)) = rest.split_first() {
+        let switch = |at: usize| {
+            matches!(
+                rest.get(at..at + 3),
+                Some([0x1B, b'(', b'B' | b'J' | b'I'] | [0x1B, b'$', b'@' | b'B'])
+            )
+        };
+        if *first == 0x1B && switch(0) && switch(3) {
+            rest = rest.get(3..).unwrap_or_default();
+            continue;
+        }
+        out.push(*first);
+        rest = tail;
+    }
+    out
 }
 
 /// UTF-7, RFC 2152.
@@ -335,7 +363,7 @@ fn long_letters(text: &str) -> usize {
 
 /// Whether most bytes above ASCII stand next to each other: words of a script that has no letters in ASCII. In the
 /// languages of Western Europe an accent mostly stands alone.
-fn dense(bytes: &[u8]) -> bool {
+fn dense(bytes: &[u8], least: usize) -> bool {
     let (mut high, mut paired, mut before) = (0_usize, 0_usize, false);
     for byte in bytes.iter().take(1 << 16) {
         let now = *byte >= 0x80;
@@ -343,21 +371,60 @@ fn dense(bytes: &[u8]) -> bool {
         paired += usize::from(now && before);
         before = now;
     }
-    high >= 4 && paired * 5 >= high * 2
+    high >= least && paired * 5 >= high * 2
 }
 
-fn guess(bytes: &[u8]) -> Option<Set> {
-    // What decides is seen in the first quarter of a megabyte.
-    let bytes = bytes.get(..1 << 18).unwrap_or(bytes);
+/// What is seen of a long text to tell its set: a quarter of a megabyte.
+fn head(bytes: &[u8]) -> &[u8] {
+    bytes.get(..1 << 18).unwrap_or(bytes)
+}
+
+fn guess(bytes: &[u8]) -> Set {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(bytes, true);
+    detector.feed(head(bytes), true);
     let set = detector.guess(None, Utf8Detection::Deny);
-    let set = if set == encoding_rs::GBK {
+    Set::Web(if set == encoding_rs::GBK {
         GB18030
     } else {
         set
+    })
+}
+
+/// The set of an eastern language in which a text is made of common letters, if there is one. `hint` wins if it is
+/// as good.
+fn eastern(bytes: &[u8], hint: Option<Set>) -> Option<Set> {
+    if !dense(bytes, 2) {
+        return None;
+    }
+    let near = |set: &'static Encoding| {
+        let (text, broken) = set.decode_without_bom_handling(bytes.get(..2000).unwrap_or(bytes));
+        // A long text may be cut within a letter here.
+        if broken && bytes.len() <= 2000 {
+            0
+        } else {
+            common::share(set, &text)
+        }
     };
-    Some(Set::Web(set))
+    let sets = [
+        GB18030,
+        encoding_rs::BIG5,
+        encoding_rs::EUC_KR,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::EUC_JP,
+    ];
+    let (share, set) = sets
+        .into_iter()
+        .map(|set| (near(set), set))
+        .max_by_key(|one| one.0)?;
+    if share < 40 {
+        return None;
+    }
+    match hint {
+        Some(Set::Web(hint)) if sets.contains(&hint) && near(hint) + 10 >= share => {
+            Some(Set::Web(hint))
+        }
+        _ => Some(Set::Web(set)),
+    }
 }
 
 /// Reads bytes as text: `label` is what the message says, `hint` what another part of it says.
@@ -391,7 +458,12 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
             broken,
         }
     };
-    // A byte order mark is what the text says of itself.
+    // A byte order mark is what the text says of itself. That of UTF-32 begins as that of UTF-16 does.
+    if (bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]))
+        && bytes.len() % 4 == 0
+    {
+        return take(Set::Utf32(false), false);
+    }
     if let Some((set, mark)) = Encoding::for_bom(bytes) {
         let (text, broken) = set.decode_without_bom_handling(bytes.get(mark..).unwrap_or_default());
         return Read {
@@ -414,8 +486,8 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
             return found;
         }
         return match std::str::from_utf8(bytes) {
-            Ok(text) => plain(text, "UTF-8", true),
-            Err(_) => found,
+            Ok(text) if !bytes.contains(&0x1B) => plain(text, "UTF-8", true),
+            _ => found,
         };
     }
     if bytes.is_ascii() {
@@ -448,7 +520,7 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
     let found = take(set, false);
     if set.takes_all() {
         // Everything is something in it. It is not believed if the text is dense with letters that make no word there.
-        if matches!(set, Set::Web(web) if web == WINDOWS_1252) && dense(bytes) {
+        if matches!(set, Set::Web(web) if web == WINDOWS_1252) && dense(bytes, 4) {
             let other = best(bytes, hint);
             if !other.broken && other.used != set.name() {
                 return other;
@@ -478,10 +550,19 @@ fn plain(text: &str, used: &'static str, other: bool) -> Read {
     }
 }
 
-/// The hint if it reads clean, else the likeliest.
+/// Without a label that can be true: the set of an eastern language if it is plainly one, else the hint, else the
+/// likeliest.
 fn best(bytes: &[u8], hint: Option<&str>) -> Read {
-    let hint = hint.and_then(find).filter(|set| !set.takes_all());
-    for set in [hint, guess(bytes)].into_iter().flatten() {
+    let hint = hint.and_then(find).and_then(|set| match set {
+        Set::Web(web) if web == encoding_rs::GBK => Some(Set::Web(GB18030)),
+        // One that is not made of ASCII would have been seen.
+        Set::Web(web) => web.is_ascii_compatible().then_some(set),
+        Set::Page(..) => Some(set),
+        _ => None,
+    });
+    let one_byte = hint.filter(|set| set.takes_all() && !dense(bytes, 4));
+    let found = eastern(bytes, hint).or(one_byte);
+    for set in [found, Some(guess(bytes)), hint].into_iter().flatten() {
         let (text, broken) = set.decode(bytes);
         if !broken {
             return Read {
@@ -647,6 +728,27 @@ fn eight_bits(out: &mut Vec<u8>, bytes: &[u8], hint: Option<&str>) -> bool {
     let read = read(bytes, None, hint);
     out.extend_from_slice(read.text.as_bytes());
     true
+}
+
+/// The text of a value that [`clean`] has made clean.
+pub(crate) fn words(clean: &[u8]) -> String {
+    let mut out = Vec::with_capacity(clean.len());
+    let mut rest = clean;
+    let mut after_word = false;
+    while let Some(at) = find_in(rest, b"=?") {
+        let (before, tail) = rest.split_at(at);
+        let Word::Is { bytes, end, .. } = word(tail) else {
+            break;
+        };
+        if !after_word || !before.iter().all(u8::is_ascii_whitespace) {
+            out.extend_from_slice(before);
+        }
+        out.extend_from_slice(&bytes);
+        rest = tail.get(end..).unwrap_or_default();
+        after_word = true;
+    }
+    out.extend_from_slice(rest);
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Base64 as it is in encoded words: padding may be missing, or stand in the middle.

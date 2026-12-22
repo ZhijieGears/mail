@@ -12,6 +12,7 @@ use crate::html::{self, From};
 use crate::letters;
 use crate::message::{Address, Attachment, Field, Message, Place};
 use crate::name;
+use crate::params::Kind;
 
 /// How much of a message is read. What is beyond it is left out, and said in [`Message::problems`]; only for `input`
 /// it is an error.
@@ -353,7 +354,10 @@ impl Reader<'_> {
         if flags.contains(PartFlags::HEADER_LIMIT) {
             message.tell(Trouble::TooMuchHeader, number);
         }
-        let kind = Kind::of(part, body.hint.as_deref());
+        let (kind, told) = kind(part, body.hint.as_deref());
+        if told {
+            message.tell(Trouble::OtherLetters("header"), number);
+        }
         if matches!(part.kind(), PartKind::Multipart) {
             let inside = match kind.name.as_str() {
                 "multipart/alternative" => Around::Alternative,
@@ -471,7 +475,10 @@ impl Reader<'_> {
         message: &mut Message,
         body: &Body,
     ) {
-        let disposition = Kind::disposition(part, body.hint.as_deref());
+        let (disposition, told) = about(part, HeaderName::ContentDisposition, body.hint.as_deref());
+        if told {
+            message.tell(Trouble::OtherLetters("header"), number);
+        }
         let written = disposition
             .as_ref()
             .and_then(|how| how.get("filename").or_else(|| how.get("name")))
@@ -576,59 +583,36 @@ fn charset_of(message: MessageRef<'_>) -> Option<String> {
         .find_map(|part| part.content_type()?.attribute("charset").map(str::to_owned))
 }
 
-/// What a part says it is, or how it is to be shown.
-struct Kind {
-    /// In small letters, such as `text/plain` or `attachment`.
-    name: String,
-    about: Vec<(String, String)>,
-}
-
-impl Kind {
-    fn of(part: MessagePart<'_>, hint: Option<&str>) -> Self {
-        let found = Self::field(part, HeaderName::ContentType, hint);
-        found.unwrap_or_else(|| Self {
-            name: if part.is_message() {
+/// What a part says it is.
+fn kind(part: MessagePart<'_>, hint: Option<&str>) -> (Kind, bool) {
+    let (found, told) = about(part, HeaderName::ContentType, hint);
+    match found.filter(|kind| kind.name.contains('/')) {
+        Some(kind) => (kind, told),
+        None => {
+            let name = if part.is_message() {
                 "message/rfc822"
             } else {
                 "text/plain"
-            }
-            .to_owned(),
-            about: Vec::new(),
-        })
-    }
-
-    fn disposition(part: MessagePart<'_>, hint: Option<&str>) -> Option<Self> {
-        Self::field(part, HeaderName::ContentDisposition, hint)
-    }
-
-    fn field(part: MessagePart<'_>, name: HeaderName<'_>, hint: Option<&str>) -> Option<Self> {
-        let header = part.headers().get(name)?;
-        let (clean, _) = letters::clean(header.raw_value(), hint);
-        let parsed = HeaderForm::ContentType.parse(&clean);
-        let value = parsed.value();
-        let value = value.as_content_type()?;
-        let mut name = value.ctype().trim().to_ascii_lowercase();
-        if let Some(sub) = value.subtype() {
-            name.push('/');
-            name.push_str(&sub.trim().to_ascii_lowercase());
+            };
+            let kind = Kind {
+                name: name.to_owned(),
+                ..Kind::default()
+            };
+            (kind, false)
         }
-        if name.is_empty() {
-            return None;
-        }
-        let about = value.attributes();
-        let about = about.map(|(name, value)| (name.to_ascii_lowercase(), tidy(value)));
-        Some(Self {
-            name,
-            about: about.collect(),
-        })
     }
+}
 
-    fn get(&self, name: &str) -> Option<&str> {
-        self.about
-            .iter()
-            .find(|one| one.0 == name)
-            .map(|one| one.1.as_str())
+fn about(part: MessagePart<'_>, name: HeaderName<'_>, hint: Option<&str>) -> (Option<Kind>, bool) {
+    let Some(header) = part.headers().get(name) else {
+        return (None, false);
+    };
+    let (clean, first) = letters::clean(header.raw_value(), hint);
+    let (mut kind, second) = Kind::read(&clean, hint);
+    for one in &mut kind.about {
+        one.1 = tidy(&one.1);
     }
+    (Some(kind), first || second)
 }
 
 /// Text of a header on one line, without letters that steer something.

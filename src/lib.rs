@@ -2,6 +2,7 @@
 
 mod answer;
 mod checked;
+mod common;
 mod error;
 mod html;
 mod letters;
@@ -10,6 +11,7 @@ mod name;
 #[cfg(feature = "outlook")]
 mod outlook;
 mod pages;
+mod params;
 mod read;
 mod report;
 mod sort;
