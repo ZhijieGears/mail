@@ -209,3 +209,113 @@ fn urgency_and_arrival() {
     );
     assert_eq!(letter("", "").arrived(), None);
 }
+
+#[test]
+fn an_answer_to_what_a_program_wrote_is_of_a_person() {
+    let quote =
+        "I need it on Friday.\n\nOn 2 Mar 2026 Orders <orders@example.com> wrote:\n> Thank you.\n";
+    for (head, text, is) in [
+        (
+            "Subject: Re: Automatic reply: Order\nIn-Reply-To: <1@example.com>\n",
+            quote,
+            Kind::Person,
+        ),
+        (
+            "Subject: AW: Automatische Antwort: Order\n",
+            quote,
+            Kind::Person,
+        ),
+        ("Subject: 回复：自动回复：订单\n", quote, Kind::Person),
+        (
+            "Subject: Fwd: Automatic reply: Order\n",
+            quote,
+            Kind::Person,
+        ),
+        // Some programs leave the `Re:` out.
+        (
+            "Subject: Automatic reply: Order\nIn-Reply-To: <1@example.com>\n",
+            quote,
+            Kind::Person,
+        ),
+        (
+            "Subject: Out of office on friday - who is in?\n",
+            "x",
+            Kind::Person,
+        ),
+        ("Subject: Abwesenheit am Freitag\n", "x", Kind::Person),
+        // As programs write it that say nothing in the header.
+        (
+            "Subject: Automatic reply: Order\nIn-Reply-To: <1@example.com>\n",
+            "I am away.",
+            Kind::Away,
+        ),
+        ("Subject: Out of office (back on Monday)\n", "x", Kind::Away),
+        ("Subject: 자동 회신: 주문\n", "x", Kind::Away),
+        ("Subject: Odpowiedź automatyczna: x\n", "x", Kind::Away),
+        // A header says it.
+        (
+            "Subject: Re: Automatic reply: Order\nAuto-Submitted: auto-replied\n",
+            quote,
+            Kind::Away,
+        ),
+        (
+            "Subject: Re: Automatic reply: Order\nReturn-Path: <>\n",
+            quote,
+            Kind::Away,
+        ),
+    ] {
+        let writer = letter(head, text).writer();
+        assert_eq!(writer.is, is, "{head} {writer:?}");
+        assert!(writer.signs.contains(&"subject"), "{head} {writer:?}");
+        assert!(!writer.may_be_answered(), "{head}");
+    }
+}
+
+#[test]
+fn senders_nobody_can_answer() {
+    for (from, is, answer) in [
+        ("noreplyson@example.com", Kind::Person, true),
+        ("arno.reply@example.com", Kind::Person, true),
+        ("orders.no-reply+7@example.com", Kind::Program, false),
+        ("noreply2@example.com", Kind::Program, false),
+        ("<>", Kind::Program, false),
+        ("Ann", Kind::Person, false),
+    ] {
+        let writer = super::mail(&format!("From: {from}\nSubject: x\n\nx")).writer();
+        assert_eq!(
+            (writer.is, writer.may_be_answered()),
+            (is, answer),
+            "{from} {writer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mark_is_not_part_of_something_longer() {
+    let mark = |pattern: &str| Mark::new(pattern, Letters::Digits).unwrap();
+    let to = |address: &str| {
+        letter(&format!("Delivered-To: {address}\n"), "x").marks(&[mark("orders+{}@example.com")])
+    };
+    assert_eq!(to("Orders+77@Example.com").len(), 1);
+    assert_eq!(to("<orders+77@example.com>").len(), 1);
+    for longer in [
+        "notorders+77@example.com",
+        "my.orders+77@example.com",
+        "x+orders+77@example.com",
+        "orders+77@example.com.evil.example",
+        "orders+77@example.computer",
+        "orders+77@example.com-evil.example",
+    ] {
+        assert!(to(longer).is_empty(), "{longer}");
+    }
+    let found = |pattern: &str, text: &str| letter("", text).marks(&[mark(pattern)]).len();
+    // The point ends the sentence.
+    assert_eq!(
+        found("orders+{}@example.com", "Write to orders+77@example.com."),
+        1
+    );
+    assert_eq!(found("order {}", "Order 77, reorder 78"), 1);
+    assert_eq!(found("{} pcs", "77 pcs, 78 pcses"), 1);
+    assert_eq!(found("[#{}]", "Re[#77]x"), 1);
+    assert_eq!(found("订单{}号", "我的订单77号货"), 1);
+}

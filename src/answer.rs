@@ -3,7 +3,7 @@
 use crate::html::{Marked, Page, What};
 use crate::message::{Address, Message};
 use crate::words::{
-    BEGINS, CLOSING, DEVICE, DEVICE_END, LABELS, LEADS, Label, NOTICE, PARTED, WROTE,
+    AFTER, BEGINS, CLOSING, DEVICE, DEVICE_END, LABELS, LEADS, Label, NOTICE, PARTED, PASSED, WROTE,
 };
 
 /// The text of a message in pieces. All pieces together are the text again, letter by letter.
@@ -31,8 +31,11 @@ pub struct Piece {
 pub enum Is {
     /// Written for this message.
     New,
-    /// An older message, with the lines above it that say whose it is.
+    /// An older message that this one answers, with the lines above it that say whose it is.
     Quoted,
+    /// A message that is passed on, with the lines above it that say whose it is: what a customer wrote to a colleague
+    /// stands here. Part of [`Answer::new_text`].
+    Forwarded,
     /// The signature: the greeting at the end, name, telephone, "Sent from my …", a notice of the firm's lawyers.
     Signature,
 }
@@ -89,13 +92,13 @@ pub enum Sure {
     Low,
     /// Told by the look of the text only.
     Medium,
-    /// Told by marks that programs make.
+    /// Told by marks that programs make, or there is nothing to tell apart.
     High,
 }
 
 impl Answer {
-    fn of(&self, is: Is) -> String {
-        let pieces = self.pieces.iter().filter(|piece| piece.is == is);
+    fn of(&self, is: &[Is]) -> String {
+        let pieces = self.pieces.iter().filter(|piece| is.contains(&piece.is));
         let mut out = String::new();
         for piece in pieces {
             let text = piece.text.trim_matches('\n');
@@ -110,19 +113,45 @@ impl Answer {
         out
     }
 
-    /// What is new. Several pieces, as where somebody answers between the lines, are parted by an empty line.
+    /// What is new to whoever gets it: what was written for this message, and what is passed on with it. Several pieces,
+    /// as where somebody answers between the lines, are parted by an empty line.
     pub fn new_text(&self) -> String {
-        self.of(Is::New)
+        self.of(&[Is::New, Is::Forwarded])
+    }
+
+    /// What is passed on.
+    pub fn forwarded(&self) -> String {
+        self.of(&[Is::Forwarded])
     }
 
     /// What is quoted.
     pub fn quoted(&self) -> String {
-        self.of(Is::Quoted)
+        self.of(&[Is::Quoted])
     }
 
     /// The signature.
     pub fn signature(&self) -> String {
-        self.of(Is::Signature)
+        self.of(&[Is::Signature])
+    }
+}
+
+/// What a message says of itself in its header.
+#[derive(Clone, Copy, Debug)]
+struct Said {
+    /// It answers another, or passes one on.
+    answers: bool,
+    /// It passes one on.
+    passes: bool,
+}
+
+impl Said {
+    /// What an older message is in it. Without a word that this is an answer nothing is taken from what people are shown.
+    fn older(self) -> Is {
+        if self.answers && !self.passes {
+            Is::Quoted
+        } else {
+            Is::Forwarded
+        }
     }
 }
 
@@ -131,16 +160,17 @@ impl Message {
     /// always let people see the whole text too.
     pub fn answer(&self) -> Answer {
         let page = self.page().filter(|page| !page.marked.is_empty());
-        let answers = !self.in_reply_to.is_empty() || !self.references.is_empty() || {
-            let topic = self.topic();
-            topic.answer || topic.forward
+        let topic = self.topic();
+        let said = Said {
+            answers: !self.in_reply_to.is_empty()
+                || !self.references.is_empty()
+                || topic.answer
+                || topic.forward,
+            passes: self.passed_on(),
         };
-        let mut found = split(&self.text, page.as_ref(), answers);
-        // Somebody who answers says something: if nothing is new, it was probably not found.
-        if !self.topic().forward
-            && found.quoted().len() + found.signature().len() > 0
-            && found.new_text().is_empty()
-        {
+        let mut found = split(&self.text, page.as_ref(), said);
+        // Somebody who writes says something: if nothing is new, it was probably not found.
+        if found.quoted().len() + found.signature().len() > 0 && found.new_text().is_empty() {
             found.sure = Sure::Low;
         }
         found
@@ -180,7 +210,7 @@ impl Message {
         let mut found: Vec<Older> = Vec::new();
         let mut at = 0;
         while at < lines.len() && found.len() < 100 {
-            if header(&lines, at) {
+            if header(&lines, at).is_some_and(|header| header > Header::Names) {
                 let (one, count) = copied(&lines, at);
                 found.push(one);
                 at += count;
@@ -213,6 +243,7 @@ impl Message {
 fn address_in(text: &str) -> Option<&str> {
     let words = text.split(|c: char| {
         c.is_whitespace()
+            || turns(c)
             || matches!(
                 c,
                 '<' | '>' | '(' | ')' | '[' | ']' | '"' | ',' | ';' | ':' | '：' | '，' | '；'
@@ -247,14 +278,16 @@ fn copied(lines: &[Line<'_>], at: usize) -> (Older, usize) {
                 seen.push(label);
                 let value = line
                     .text
-                    .split_once([':', '：', '|'])
+                    .trim_start_matches(|c: char| c.is_whitespace() || c == '|')
+                    .split_once([':', '：', '|', '\t'])
                     .map_or("", |two| two.1);
-                value.trim_matches(|c: char| c.is_whitespace() || c == '*')
+                value.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '|'))
             }
             // A name again belongs to the letter below, or to the next header.
             Some(_) => break,
-            // A long list goes on in the next line, but nothing behind an empty one.
-            None if empty == 0 => line.text,
+            // A long list goes on in the next line, but nothing behind an empty one. Behind anything else the letter begins,
+            // for some programs leave no empty line.
+            None if empty == 0 && matches!(seen.last(), Some(Label::To | Label::Copy)) => line.text,
             None => break,
         };
         count += 1 + empty;
@@ -287,6 +320,10 @@ fn copied(lines: &[Line<'_>], at: usize) -> (Older, usize) {
         .map(|line| line.text)
         .collect();
     one.above = above.join("\n");
+    // QQ ends each line with one.
+    for value in [&mut one.sent, &mut one.to, &mut one.subject] {
+        value.truncate(value.trim_end_matches([';', ' ']).len());
+    }
     (one, count.max(1))
 }
 
@@ -317,7 +354,10 @@ struct Line<'t> {
     text: &'t str,
 }
 
-fn split(text: &str, page: Option<&Page>, answers: bool) -> Answer {
+/// More pieces than these are not parted: the rest is one.
+const MANY: usize = 10_000;
+
+fn split(text: &str, page: Option<&Page>, said: Said) -> Answer {
     let mut lines = Vec::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
@@ -329,13 +369,13 @@ fn split(text: &str, page: Option<&Page>, answers: bool) -> Answer {
         at += line.len();
     }
     let mut kinds = vec![(Is::New, By::Rest); lines.len()];
-    let mut sure = Sure::High;
-    let by_html = page.is_some_and(|page| html_marks(text, &lines, page, &mut kinds));
-    let quoted = quotes(&lines, &mut kinds, &mut sure, by_html) || by_html;
-    if !quoted && answers {
-        sure = Sure::Low;
-    }
-    signatures(&lines, &mut kinds, &mut sure);
+    let by_html = page.is_some_and(|page| html_marks(text, &lines, page, &mut kinds, said));
+    let by_look = quotes(&lines, &mut kinds, said, by_html);
+    let mut sure = match (by_html, by_look) {
+        (false, None) if said.answers => Sure::Low,
+        (_, by_look) => by_look.unwrap_or(Sure::High),
+    };
+    signatures(text, &lines, &mut kinds, &mut sure);
     // Lines with nothing in them belong to what is before them.
     let mut before = None;
     for (line, kind) in lines.iter().zip(&mut kinds) {
@@ -347,8 +387,15 @@ fn split(text: &str, page: Option<&Page>, answers: bool) -> Answer {
     let mut pieces: Vec<Piece> = Vec::new();
     for (line, (is, by)) in lines.iter().zip(kinds) {
         let words = text.get(line.from..line.to).unwrap_or_default();
+        let full = pieces.len() >= MANY;
         match pieces.last_mut() {
-            Some(last) if last.is == is => last.text.push_str(words),
+            Some(last) if last.is == is || full => {
+                if last.is != is {
+                    (last.is, last.by) = (Is::New, By::Rest);
+                    sure = Sure::Low;
+                }
+                last.text.push_str(words);
+            }
             _ => pieces.push(Piece {
                 is,
                 by,
@@ -365,8 +412,14 @@ fn bare(text: &str) -> impl DoubleEndedIterator<Item = (usize, char)> {
         .filter(|(_, letter)| letter.is_alphanumeric())
 }
 
-/// Takes over the marks of the HTML. Whether some piece of the text is quoted by them.
-fn html_marks(text: &str, lines: &[Line<'_>], page: &Page, kinds: &mut [(Is, By)]) -> bool {
+/// Takes over the marks of the HTML. Whether some piece of the text is an older message by them.
+fn html_marks(
+    text: &str,
+    lines: &[Line<'_>],
+    page: &Page,
+    kinds: &mut [(Is, By)],
+    said: Said,
+) -> bool {
     let same = page.text == text;
     let mut found = false;
     for mark in page.marked.iter().take(20) {
@@ -376,12 +429,21 @@ fn html_marks(text: &str, lines: &[Line<'_>], page: &Page, kinds: &mut [(Is, By)
             place(text, page, mark)
         };
         let Some((from, to)) = place else { continue };
-        let is = match mark.what {
-            What::Quote => Is::Quoted,
-            What::Signature => Is::Signature,
-        };
         let first = lines.partition_point(|line| line.to <= from);
-        for (line, kind) in lines.iter().zip(kinds.iter_mut()).skip(first) {
+        let is = match mark.what {
+            What::Signature => Is::Signature,
+            What::Forward => Is::Forwarded,
+            What::Quote if said.passes => Is::Forwarded,
+            What::Quote => {
+                let begin = (first..lines.len()).find(|at| !text_at(lines, *at).is_empty());
+                match begin.and_then(|at| parted(lines, at)) {
+                    Some((_, true)) => Is::Forwarded,
+                    _ => Is::Quoted,
+                }
+            }
+        };
+        let mut begin = None;
+        for (at, (line, kind)) in lines.iter().zip(kinds.iter_mut()).enumerate().skip(first) {
             if line.from >= to {
                 break;
             }
@@ -392,11 +454,41 @@ fn html_marks(text: &str, lines: &[Line<'_>], page: &Page, kinds: &mut [(Is, By)
                     .is_some_and(|head| head.trim().is_empty());
             if begins && kind.0 == Is::New {
                 *kind = (is, By::Html);
-                found |= is == Is::Quoted && !line.text.is_empty();
+                if is != Is::Signature && !line.text.is_empty() {
+                    begin = begin.or(Some(at));
+                }
+            }
+        }
+        if let Some(begin) = begin {
+            found = true;
+            // Some programs leave the line that says whose it is above the mark.
+            if let Some(above) = above(lines, begin) {
+                for kind in kinds.iter_mut().take(begin).skip(above) {
+                    if kind.0 == Is::New {
+                        *kind = (is, By::Html);
+                    }
+                }
             }
         }
     }
     found
+}
+
+fn text_at<'t>(lines: &[Line<'t>], at: usize) -> &'t str {
+    lines.get(at).map_or("", |line| line.text)
+}
+
+/// Where the line begins that stands right above this one and says whose words follow, if there is one.
+fn above(lines: &[Line<'_>], below: usize) -> Option<usize> {
+    let last = (below.saturating_sub(4)..below)
+        .rev()
+        .find(|at| !text_at(lines, *at).is_empty())?;
+    (last.saturating_sub(3)..=last).rev().find(|at| {
+        let count = last - at + 1;
+        wrote(lines, *at) == Some(count)
+            || parted(lines, *at).is_some_and(|found| found.0 == count)
+            || count == 1 && is_parted(&plain(text_at(lines, *at)))
+    })
 }
 
 /// Where a marked piece of the page stands in the plain text: only for one that runs to the end, or nearly, if what
@@ -444,95 +536,138 @@ fn walk(text: &str, head: &str) -> Option<usize> {
     Some(if end == 0 { 0 } else { end + stop })
 }
 
-/// Marks what the look of the text says is quoted. Whether there is some.
-fn quotes(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure, by_html: bool) -> bool {
-    let mut found = false;
-    let mut to_end: Option<By> = None;
+/// Finds older messages by the look of the text. How sure it is, none if there are none.
+fn quotes(lines: &[Line<'_>], kinds: &mut [(Is, By)], said: Said, by_html: bool) -> Option<Sure> {
+    let mut sure: Option<Sure> = None;
+    let mut to_end: Option<(Is, By)> = None;
+    // A line above has said whose words those behind `>` are.
+    let mut led = by_html;
     let mut at = 0;
     while let Some(line) = lines.get(at) {
         let here = at;
         at += 1;
-        if let Some(by) = to_end {
-            put(kinds, here, by);
+        if let Some(kind) = to_end {
+            put(kinds, here, kind);
             continue;
         }
-        if line.text.is_empty()
-            || by_html && kinds.get(here).is_some_and(|kind| kind.0 == Is::Quoted)
+        if line.text.is_empty() || by_html && kinds.get(here).is_some_and(|kind| kind.0 != Is::New)
         {
             continue;
         }
         if line.text.starts_with('>') {
-            put(kinds, here, By::Marks);
-            found = true;
+            let begins = !text_at(lines, here.wrapping_sub(1)).starts_with('>');
+            led = led || begins && says_whose(lines, here);
+            // `> 5 boxes: 10% off` is no quote, if nothing says that there is one.
+            if led || said.answers {
+                put(kinds, here, (said.older(), By::Marks));
+                let by = if led && said.answers {
+                    Sure::High
+                } else {
+                    Sure::Medium
+                };
+                sure = Some(sure.map_or(by, |sure| sure.min(by)));
+            }
             continue;
         }
         // Signs of the text add nothing where the HTML has said where the quote is.
         if by_html {
             continue;
         }
-        let (by, count) = if let Some(count) = parted(lines, here) {
-            (By::Line, count)
-        } else if header(lines, here) {
-            (By::Header, 1)
+        let copied = header(lines, here).filter(|header| said.answers || *header == Header::Whole);
+        let (by, count, passed) = if let Some((count, passed)) = parted(lines, here) {
+            (By::Line, count, passed)
+        } else if copied.is_some() {
+            (By::Header, 1, false)
         } else if let Some(count) = wrote(lines, here) {
-            (By::Wrote, count)
+            (By::Wrote, count, false)
         } else {
             continue;
         };
-        found = true;
+        let next = lines
+            .iter()
+            .skip(here + count)
+            .find(|line| !line.text.is_empty());
+        let marked = next.is_some_and(|next| next.text.starts_with('>'));
+        if by == By::Wrote && !marked && !said.answers {
+            // "On Monday the customer wrote:" and then his words: a person may write so too.
+            continue;
+        }
+        let is = if passed { Is::Forwarded } else { said.older() };
         for one in here..here + count {
-            put(kinds, one, by);
+            put(kinds, one, (is, by));
         }
         at = here + count;
-        let next = lines.iter().skip(at).find(|line| !line.text.is_empty());
-        if !next.is_some_and(|next| next.text.starts_with('>')) {
+        led = true;
+        let doubt = !said.answers
+            || by == By::Wrote && !marked
+            || by == By::Header && copied == Some(Header::Names);
+        let how = if doubt { Sure::Medium } else { Sure::High };
+        sure = Some(sure.map_or(how, |sure| sure.min(how)));
+        if !marked {
             // No line is marked: all that follows is the older message.
-            to_end = Some(by);
-            if by == By::Wrote {
-                *sure = Sure::Medium;
-            }
+            to_end = Some((is, by));
         }
     }
-    if let Some(by) = to_end
-        && by == By::Header
-    {
+    if let Some((is, By::Header)) = to_end {
         // The line that Outlook draws above.
         let first = kinds
             .iter()
             .position(|kind| kind.1 == By::Header)
             .unwrap_or(0);
         for back in (first.saturating_sub(2)..first).rev() {
-            let drawn = lines.get(back).is_some_and(|line| {
-                line.text.len() >= 5
-                    && line
-                        .text
-                        .chars()
-                        .all(|letter| matches!(letter, '_' | '-' | '='))
-            });
-            if drawn {
+            let text = text_at(lines, back);
+            let drawn =
+                text.len() >= 5 && text.chars().all(|letter| matches!(letter, '_' | '-' | '='));
+            if drawn || is_parted(&plain(text)) {
                 for one in back..first {
-                    put(kinds, one, By::Header);
+                    put(kinds, one, (is, By::Header));
                 }
             }
         }
     }
-    found
+    sure
 }
 
-fn put(kinds: &mut [(Is, By)], at: usize, by: By) {
-    if let Some(kind) = kinds.get_mut(at) {
-        *kind = (Is::Quoted, by);
+/// Whether the first lines behind `>` say themselves whose they are, as some telephones write it.
+fn says_whose(lines: &[Line<'_>], at: usize) -> bool {
+    let inner: Vec<Line<'_>> = lines
+        .iter()
+        .skip(at)
+        .take(12)
+        .map(|line| Line {
+            text: line.text.trim_start_matches(['>', ' ']),
+            ..*line
+        })
+        .skip_while(|line| line.text.is_empty())
+        .collect();
+    header(&inner, 0).is_some() || wrote(&inner, 0).is_some() || parted(&inner, 0).is_some()
+}
+
+fn put(kinds: &mut [(Is, By)], at: usize, kind: (Is, By)) {
+    if let Some(one) = kinds.get_mut(at) {
+        *one = kind;
     }
+}
+
+/// Letters that only turn the direction of writing: some programs put them around names and numbers.
+fn turns(letter: char) -> bool {
+    matches!(letter, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Small letters without the stars and lines of text that was thick or slanted.
 fn plain(line: &str) -> String {
+    let line: String = line.chars().filter(|letter| !turns(*letter)).collect();
     line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '|'))
         .to_lowercase()
 }
 
-/// "-----Original Message-----", also broken into two lines. How many lines it is.
-fn parted(lines: &[Line<'_>], at: usize) -> Option<usize> {
+fn is_parted(line: &str) -> bool {
+    PARTED.iter().chain(&PASSED).any(|words| line == *words)
+}
+
+/// "-----Original Message-----", also broken into two lines. How many lines it is, and whether the message below is
+/// passed on.
+fn parted(lines: &[Line<'_>], at: usize) -> Option<(usize, bool)> {
     let first = lines.get(at)?.text;
     if first.len() > 300 {
         return None;
@@ -544,28 +679,34 @@ fn parted(lines: &[Line<'_>], at: usize) -> Option<usize> {
                 .iter()
                 .map(|line| line.text)
                 .collect();
-            let whole = whole.join(" ");
+            // Some programs make text of HTML badly.
+            let whole = whole.join(" ").replace("&nbsp;", " ");
             let inside = whole
                 .trim_matches(|c: char| c == '-' || c.is_whitespace())
                 .to_lowercase();
+            if !whole.ends_with("--") {
+                continue;
+            }
+            if PASSED.iter().any(|words| inside.starts_with(words)) {
+                return Some((count, true));
+            }
             // Android writes "---- Ann wrote ----".
-            let wrote = || WROTE.iter().any(|verb| inside.ends_with(verb));
-            if whole.ends_with("--")
-                && (PARTED.iter().any(|words| inside.starts_with(words)) || wrote())
+            if PARTED.iter().any(|words| inside.starts_with(words))
+                || WROTE.iter().any(|verb| inside.ends_with(verb))
             {
-                return Some(count);
+                return Some((count, false));
             }
         }
         return None;
     }
     let line = plain(first);
     let line = line.trim_end_matches([':', '：', ' ', '\u{A0}']);
-    BEGINS.contains(&line).then_some(1)
+    BEGINS.contains(&line).then_some((1, true))
 }
 
 fn label(line: &str) -> Option<Label> {
     let line = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '|'));
-    let at = line.find([':', '：', '|'])?;
+    let at = line.find([':', '：', '|', '\t'])?;
     let name = line.get(..at).filter(|name| name.len() <= 60)?;
     let name: String = name.chars().filter(|c| *c != '*').collect();
     let name = name.trim().to_lowercase();
@@ -577,29 +718,35 @@ fn label(line: &str) -> Option<Label> {
     found.map(|one| one.0)
 }
 
+/// How much a copied header looks like one a program wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Header {
+    /// Only its names: "From: Hamburg, Date: 3 March, To: Rotterdam, Subject: 5 pallets" may be an order.
+    Names,
+    /// There is an address or a time of the day in it.
+    Filled,
+    /// It says from which address, and when.
+    Whole,
+}
+
 /// Whether a header is copied here: who, and when or about what, close to each other.
-fn header(lines: &[Line<'_>], at: usize) -> bool {
-    let Some(first) = lines.get(at).and_then(|line| label(line.text)) else {
-        return false;
-    };
+fn header(lines: &[Line<'_>], at: usize) -> Option<Header> {
+    let first = lines.get(at).and_then(|line| label(line.text))?;
     if !matches!(first, Label::From | Label::Sent | Label::Subject) {
-        return false;
+        return None;
     }
-    let mut seen = vec![first];
+    let mut seen: Vec<Label> = Vec::new();
     let mut others = 0;
-    let (mut address, mut digits) = (false, 0);
-    let mut look = |text: &str| {
-        address |= text.contains('@');
-        digits += text.bytes().filter(u8::is_ascii_digit).take(30).count();
-    };
-    look(lines.get(at).map_or("", |line| line.text));
-    for line in lines
+    // An address anywhere, one behind "From", a time of the day, and digits.
+    let (mut address, mut by, mut time, mut digits) = (false, false, false, 0);
+    let filled = lines
         .iter()
-        .skip(at + 1)
+        .skip(at)
         .filter(|line| !line.text.is_empty())
-        .take(8)
-    {
-        match label(line.text) {
+        .take(9);
+    for line in filled {
+        let label = label(line.text);
+        match label {
             Some(label) if !seen.contains(&label) => seen.push(label),
             Some(_) => {}
             // A long list of names goes on in the next line.
@@ -609,16 +756,50 @@ fn header(lines: &[Line<'_>], at: usize) -> bool {
             break;
         }
         if others == 0 {
-            look(line.text);
+            address |= line.text.contains('@');
+            by |= label == Some(Label::From) && address_in(line.text).is_some();
+            time |= label == Some(Label::Sent) && has_time(line.text);
+            digits += line
+                .text
+                .bytes()
+                .filter(u8::is_ascii_digit)
+                .take(30)
+                .count();
         }
     }
     let has = |label: Label| seen.contains(&label);
-    // "From: Hamburg, To: Rotterdam, Date: 3 March" is no header but an order: a subject or an address must be there.
     let long =
         seen.len() >= 3 && has(Label::From) && (has(Label::Subject) || has(Label::Sent) && address);
     // Two lines are enough with an address, a day and a time.
     let short = has(Label::Sent) && (has(Label::From) || has(Label::To)) && address && digits >= 10;
-    long || short
+    if !long && !short {
+        None
+    } else if by && has(Label::Sent) && digits >= 4 {
+        Some(Header::Whole)
+    } else if address || time {
+        Some(Header::Filled)
+    } else {
+        Some(Header::Names)
+    }
+}
+
+/// `9:00` or `9.00`, but not the points of a date.
+fn has_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.windows(4).enumerate().any(|(at, four)| {
+        let [hour, mark, ten, one] = four else {
+            return false;
+        };
+        let after = bytes.get(at + 4);
+        hour.is_ascii_digit()
+            && matches!(mark, b':' | b'.')
+            && matches!(ten, b'0'..=b'5')
+            && one.is_ascii_digit()
+            && !after.is_some_and(|byte| byte.is_ascii_digit() || *byte == b'.')
+            && (*mark == b':'
+                || at.checked_sub(2).and_then(|at| bytes.get(at)) != Some(&b'.')
+                    && at.checked_sub(3).and_then(|at| bytes.get(at)) != Some(&b'.'))
+    })
 }
 
 /// "On 5 March 2026 Ann wrote:", also over several lines, seen from the first. How many lines it is.
@@ -628,7 +809,7 @@ fn wrote(lines: &[Line<'_>], at: usize) -> Option<usize> {
         let lower = plain(text);
         LEADS.iter().any(|lead| lower.starts_with(lead))
     };
-    let most = if leads(first) || first.contains(|c: char| c.is_ascii_digit()) {
+    let most = if leads(first) || first.contains(char::is_numeric) {
         4
     } else {
         1
@@ -648,7 +829,7 @@ fn wrote(lines: &[Line<'_>], at: usize) -> Option<usize> {
         }
         whole.push_str(line);
         if line
-            .trim_end_matches(['*', '_', ' '])
+            .trim_end_matches(|c: char| turns(c) || matches!(c, '*' | '_' | ' '))
             .ends_with([':', '：'])
         {
             return attributes(&whole).then_some(count);
@@ -675,7 +856,7 @@ fn attributes(whole: &str) -> bool {
     if !lower.ends_with([':', '：']) {
         return false;
     }
-    let digits = lower.chars().filter(char::is_ascii_digit).count();
+    let digits = lower.chars().filter(|letter| letter.is_numeric()).count();
     let address = lower.contains('@');
     let verb = WROTE.iter().any(|verb| lower.contains(verb));
     // Some programs write only the day, the name and the address.
@@ -683,7 +864,7 @@ fn attributes(whole: &str) -> bool {
 }
 
 /// Finds the signature at the end of each new piece that nothing new follows.
-fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
+fn signatures(text: &str, lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
     let mut end = kinds.len();
     while end > 0 {
         let is_new = |at: usize| kinds.get(at).is_some_and(|kind| kind.0 == Is::New);
@@ -706,11 +887,13 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
         }
         // Short lines of an answer between quotes are not searched for more than the clear sign.
         let last = !kinds.iter().skip(end).any(|kind| kind.0 == Is::New);
-        if let Some((at, by)) = signature(lines.get(from..end_here).unwrap_or_default(), last) {
-            for kind in kinds.iter_mut().take(end_here).skip(from + at) {
+        let piece = lines.get(from..end_here).unwrap_or_default();
+        if let Some((at, by, program)) = signature(text, piece, last) {
+            let until = at + after(piece.get(at..).unwrap_or_default());
+            for kind in kinds.iter_mut().take(from + until).skip(from + at) {
                 *kind = (Is::Signature, by);
             }
-            if by == By::Closing {
+            if !program {
                 *sure = (*sure).min(Sure::Medium);
             }
         }
@@ -718,28 +901,83 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
     }
 }
 
-/// Where the last paragraphs begin that only a lawyer writes: each begins with such words, and nothing else follows but
-/// what goes with them.
+/// How many lines the signature has that begins here: "PS:" and a question below it are new again.
+fn after(lines: &[Line<'_>]) -> usize {
+    let again = |line: &Line<'_>| {
+        let words = plain(line.text);
+        words.ends_with(['?', '？'])
+            || AFTER.iter().any(|sign| {
+                words
+                    .strip_prefix(sign)
+                    .is_some_and(|rest| rest.starts_with([':', '：', '.', ' ', '-', '，', ',']))
+            })
+    };
+    let found = lines.iter().skip(1).position(again);
+    found.map_or(lines.len(), |at| at + 1)
+}
+
+/// Where the last paragraphs begin that only a lawyer writes: each begins with such words, or is long.
 fn notice(lines: &[Line<'_>]) -> Option<usize> {
     let begins = |at: usize| {
-        let Some(line) = lines.get(at) else {
-            return false;
-        };
-        let above = at.checked_sub(1).and_then(|above| lines.get(above));
-        if !above.is_none_or(|above| {
-            above.text.is_empty() || above.text.starts_with("--") || above.text.starts_with("__")
-        }) {
-            return false;
-        }
-        let head: String = line.text.chars().take(200).collect();
+        let head: String = text_at(lines, at).chars().take(200).collect();
         let head = plain(&head);
         NOTICE.iter().any(|words| head.starts_with(words))
     };
+    let paragraph = |at: usize| {
+        at == 0 || {
+            let above = text_at(lines, at - 1);
+            above.is_empty() || above.starts_with("--") || above.starts_with("__")
+        }
+    };
     // It is long, and all of it at the end: seen from there, at most 60 lines.
     let first = lines.len().saturating_sub(60);
-    (first..lines.len())
-        .find(|at| begins(*at))
-        .filter(|at| *at > 0)
+    let mut found = None;
+    for at in (first..lines.len()).rev() {
+        if text_at(lines, at).is_empty() || !paragraph(at) {
+            continue;
+        }
+        let length: usize = lines
+            .iter()
+            .skip(at)
+            .take_while(|line| !line.text.is_empty())
+            .map(|line| line.text.chars().count())
+            .sum();
+        if begins(at) {
+            found = Some(at);
+        } else if length < 150 && speaks(lines, at) {
+            // A short sentence below it is not of the lawyers.
+            break;
+        }
+    }
+    found.filter(|at| *at > 0)
+}
+
+/// Whether the paragraph that begins here ends as a sentence does.
+fn speaks(lines: &[Line<'_>], at: usize) -> bool {
+    let last = lines
+        .iter()
+        .skip(at)
+        .take_while(|line| !line.text.is_empty())
+        .last();
+    last.is_some_and(|line| is_sentence(line.text))
+}
+
+/// Whether a line ends as a sentence does, and not as `Example Co., Ltd.` does.
+fn is_sentence(line: &str) -> bool {
+    if line.ends_with(['?', '!', '。', '？', '！']) {
+        return true;
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let last = words
+        .last()
+        .unwrap_or(&"")
+        .trim_end_matches('.')
+        .to_lowercase();
+    let short = [
+        "ltd", "inc", "co", "corp", "llc", "plc", "gmbh", "ag", "kg", "sa", "s.a", "srl", "s.r.l",
+        "bv", "b.v", "jr", "sr", "dr", "no", "tel", "st", "str", "ph.d",
+    ];
+    line.ends_with('.') && words.len() >= 3 && last.len() > 1 && !short.contains(&last.as_str())
 }
 
 /// A line as [`CLOSING`] has it.
@@ -749,31 +987,54 @@ fn closing(line: &str) -> String {
         .to_owned()
 }
 
-fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
+/// Where the signature begins, by what, and whether that is a mark of a program.
+fn signature(text: &str, lines: &[Line<'_>], last: bool) -> Option<(usize, By, bool)> {
+    let raw = |line: &Line<'_>| {
+        let raw = text.get(line.from..line.to).unwrap_or_default();
+        raw.trim_end_matches(['\n', '\r'])
+    };
+    let filled: Vec<usize> = (0..lines.len())
+        .filter(|at| !text_at(lines, *at).is_empty())
+        .collect();
     // The last such line: a message pasted in may have had its own.
-    if let Some(at) = lines.iter().rposition(|line| line.text == "--") {
-        let after = lines
+    let dashes = |exact: bool| {
+        let at = lines.iter().rposition(|line| {
+            if exact {
+                raw(line) == "-- "
+            } else {
+                line.text == "--"
+            }
+        })?;
+        let below: Vec<&str> = filled
             .iter()
-            .skip(at + 1)
-            .filter(|line| !line.text.is_empty())
-            .count();
-        if (1..=30).contains(&after) {
-            return Some((at, By::Dashes));
-        }
+            .filter(|one| **one > at)
+            .map(|at| text_at(lines, *at))
+            .collect();
+        let short =
+            (1..=15).contains(&below.len()) && below.iter().all(|line| line.chars().count() <= 120);
+        // Without the space behind it, people draw it too: twice, or above a sentence.
+        let sure = exact
+            || lines.iter().filter(|line| line.text == "--").count() == 1
+                && !below.iter().any(|line| is_sentence(line));
+        (short && sure).then_some((at, By::Dashes, exact))
+    };
+    if let Some(found) = dashes(true).or_else(|| dashes(false)) {
+        return Some(found);
     }
     if !last {
         return None;
     }
-    let filled: Vec<usize> = (0..lines.len())
-        .filter(|at| lines.get(*at).is_some_and(|line| !line.text.is_empty()))
-        .collect();
-    let text = |at: usize| lines.get(at).map_or("", |line| line.text);
     // The closing words, a name, and a few short lines.
     for (back, at) in filled.iter().rev().enumerate().take(14) {
-        if back == 0 || !CLOSING.contains(&closing(text(*at)).as_str()) {
+        if back == 0 || !CLOSING.contains(&closing(text_at(lines, *at)).as_str()) {
             continue;
         }
-        let after = filled.iter().rev().take(back).rev().map(|at| text(*at));
+        let after = filled
+            .iter()
+            .rev()
+            .take(back)
+            .rev()
+            .map(|at| text_at(lines, *at));
         let mut after = after.skip_while(|line| CLOSING.contains(&closing(line).as_str()));
         let name = after.next().is_none_or(|name| {
             name.split_whitespace().count() <= 5
@@ -785,15 +1046,28 @@ fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
         if name && after.all(|line| line.chars().count() <= 120) {
             // It may take two lines.
             let above = filled.iter().rev().nth(back + 1);
-            let above = above.filter(|above| CLOSING.contains(&closing(text(**above)).as_str()));
-            return Some((*above.unwrap_or(at), By::Closing));
+            let above =
+                above.filter(|above| CLOSING.contains(&closing(text_at(lines, **above)).as_str()));
+            return Some((*above.unwrap_or(at), By::Closing, false));
         }
     }
-    let at = filled.iter().rev().take(3).rev().find(|at| {
-        let line = plain(text(**at));
+    // Only such lines may follow, and it is no sentence of a person: "Sent from my iPhone the order did not work".
+    let device = |line: &str| {
+        let line = plain(line);
         line.chars().count() <= 80
+            && line.split_whitespace().count() <= 12
             && (DEVICE.iter().any(|words| line.starts_with(words))
                 || DEVICE_END.iter().any(|words| line.ends_with(words)))
-    });
-    at.map(|at| (*at, By::Device))
+    };
+    let rest = filled
+        .iter()
+        .rev()
+        .take(3)
+        .take_while(|at| {
+            let line = text_at(lines, **at);
+            device(line) || line.chars().all(|letter| matches!(letter, '_' | '-' | '='))
+        })
+        .filter(|at| device(text_at(lines, **at)))
+        .last()?;
+    Some((*rest, By::Device, true))
 }

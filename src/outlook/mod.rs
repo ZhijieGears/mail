@@ -12,6 +12,7 @@ use crate::letters;
 use crate::message::{Address, Attachment, Field, Message, Place};
 use crate::name;
 use crate::read::{Room, internet};
+use crate::sort::CLASS;
 use props::{Props, tag};
 
 /// A message with its recipients and attachments, as either form gives it.
@@ -201,6 +202,16 @@ fn class(props: &Props, message: &mut Message) {
         message.tell(Trouble::Sealed, "");
     } else if class.starts_with("ipm.note.smime") {
         message.tell(Trouble::Encrypted, "");
+    }
+    // What programs write has a class of its own: reports, and the answers of rules.
+    if class.starts_with("report.") || class.starts_with("ipm.note.rules.") {
+        message
+            .fields
+            .retain(|field| !field.name.eq_ignore_ascii_case(CLASS));
+        message.fields.push(Field {
+            name: CLASS.to_owned(),
+            value: written.trim().chars().take(100).collect(),
+        });
     }
     let letters = ["ipm.note", "ipm.microsoft mail.note", "ipm.post", "report."];
     if !(class.is_empty() || class == "ipm" || letters.iter().any(|one| class.starts_with(one))) {

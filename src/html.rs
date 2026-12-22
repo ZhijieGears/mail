@@ -76,14 +76,18 @@ pub struct Link {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum What {
-    /// An older message that is answered or passed on.
+    /// An older message that is answered; with some programs also one that is passed on.
     Quote,
+    /// One that is passed on.
+    Forward,
     Signature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Marked {
     pub(crate) what: What,
+    /// The pieces in it are marked too: what stands between them is not quoted.
+    parted: bool,
     pub(crate) from: usize,
     pub(crate) to: usize,
 }
@@ -619,30 +623,28 @@ impl Maker {
                 .any(|one| one.starts_with(name))
         };
         // These are followed by what is quoted, in elements beside them.
+        let attribution = has("gmail_attr");
         let rest = matches!(id.as_str(), "divrplyfwdmsg" | "x_divrplyfwdmsg" | "appendonsend" | "stopspelling")
             || has("moz-cite-prefix")
-            || has("gmail_attr") && !self.within(What::Quote)
+            || attribution && !self.within(What::Quote)
             || has("outlookmessageheader")
             // Outlook draws this line above the header of the message it answers.
             || given.name == b"div"
                 && (style.contains("border-top:solid #e1e1e1 1.0pt")
                     || style.contains("border-top:solid #b5c4df 1.0pt"));
+        let forward = has("moz-forward-container") || id == "isforwardcontent";
         let quote = has("gmail_quote")
+            || attribution
             || has("gmail_extra")
             || has("yahoo_quoted")
             || has("protonmail_quote")
             || has("zmail_extra")
             || has("tutanota_quote")
-            || has("moz-forward-container")
             || has("alimail-quote")
             || begins("ntes-mailmaster-quote")
             || matches!(
                 id.as_str(),
-                "isreplycontent"
-                    | "isforwardcontent"
-                    | "reply-intro"
-                    | "replybody1"
-                    | "ntes-pcmail-quote"
+                "isreplycontent" | "reply-intro" | "replybody1" | "ntes-pcmail-quote"
             )
             || given.name == b"blockquote"
                 && given
@@ -661,19 +663,34 @@ impl Maker {
                     | "ntes-pcmail-signature"
             )
             || begins("ntes-mailmaster-sign");
-        let what = if rest || quote {
+        let what = if forward {
+            What::Forward
+        } else if rest || quote {
             What::Quote
         } else if signature {
             What::Signature
         } else {
             return;
         };
-        if self.within(what) || self.page.marked.len() >= MANY || self.hidden() {
+        if self.page.marked.len() >= MANY || self.hidden() {
+            return;
+        }
+        // Gmail puts the line "On … wrote:" and the quote into one box; whoever answers between the lines writes there too.
+        let around = self.open.iter().rev().nth(1).and_then(|one| one.mark);
+        let within_box = attribution || given.name == b"blockquote" && has("gmail_quote");
+        let parts = around
+            .filter(|_| within_box)
+            .and_then(|at| self.page.marked.get_mut(at))
+            .filter(|mark| mark.what == What::Quote);
+        if let Some(around) = parts {
+            around.parted |= given.name == b"blockquote";
+        } else if self.within(what) {
             return;
         }
         let from = self.page.text.len();
         self.page.marked.push(Marked {
             what,
+            parted: false,
             from,
             to: from,
         });
@@ -694,7 +711,7 @@ impl Maker {
                 .rev()
                 .take(BACK)
                 .filter_map(|one| self.page.marked.get(one.mark?))
-                .any(|mark| mark.what == what || mark.what == What::Quote)
+                .any(|mark| mark.what == what || mark.what != What::Signature)
     }
 
     /// What this element would load.
@@ -775,7 +792,9 @@ impl Maker {
         for mark in &mut self.page.marked {
             mark.to = if mark.to + 1 >= end { end } else { mark.to };
         }
-        self.page.marked.retain(|mark| mark.from < mark.to);
+        self.page
+            .marked
+            .retain(|mark| mark.from < mark.to && !mark.parted);
         self.page
     }
 }

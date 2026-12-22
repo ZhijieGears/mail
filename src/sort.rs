@@ -84,6 +84,25 @@ impl Mark {
         })
     }
 
+    /// Whether what stands here is a part of a longer word, or of a longer address if this is one:
+    /// `notorders+7@example.com`, `orders+7@example.com.evil.example`.
+    fn longer(&self, text: &[u8], from: usize, to: usize) -> bool {
+        let address = self.before.contains('@') || self.after.contains('@');
+        let joins =
+            |byte: u8, more: &[u8]| byte.is_ascii_alphanumeric() || address && more.contains(&byte);
+        let ends = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+        let before = from.checked_sub(1).and_then(|at| text.get(at));
+        let after = text.get(to);
+        let begun = ends(self.before.as_bytes().first())
+            && before.is_some_and(|byte| joins(*byte, b".+-_"));
+        let goes_on = ends(self.after.as_bytes().last())
+            && after.is_some_and(|byte| {
+                // A point may end the sentence.
+                joins(*byte, b"-_") || address && *byte == b'.' && ends(text.get(to + 1))
+            });
+        begun || goes_on
+    }
+
     fn may(&self, byte: u8) -> bool {
         byte.is_ascii_digit()
             || self.value == Letters::Word
@@ -91,7 +110,7 @@ impl Mark {
     }
 
     /// Every value in `text`. Large and small letters are the same around it; the value is at most 100 letters long and
-    /// has none of its own sort beside it.
+    /// has none of its own sort beside it, and the mark is no part of a longer word or address.
     fn all_in(&self, text: &str) -> Vec<String> {
         let lower = text.to_ascii_lowercase();
         let bytes = lower.as_bytes();
@@ -137,6 +156,7 @@ impl Mark {
             }
             if end > from
                 && same(end, &self.after)
+                && !self.longer(bytes, at, end + self.after.len())
                 && let Some(value) = text.get(from..end)
             {
                 found.push(value.to_owned());
@@ -164,7 +184,8 @@ pub enum Urgency {
 pub struct Writer {
     /// What it seems to be.
     pub is: Kind,
-    /// What says so: names of header fields, `sender`, `subject`, `report`.
+    /// What says so: names of header fields, `sender`, `subject`, `report`. The subject alone is weak: people answer
+    /// what a program wrote, and then it stands here though a person wrote.
     pub signs: Vec<&'static str>,
 }
 
@@ -221,25 +242,20 @@ impl Message {
     pub fn topic(&self) -> Topic {
         let mut topic = Topic::default();
         let mut rest = self.subject.trim();
-        while let Some(at) = rest.find([':', '：']) {
-            let head = rest.get(..at).unwrap_or_default().trim();
-            // "Re[2]:", "Re (3):", "RE^2:".
-            let word = head.trim_end_matches(|c: char| {
-                c.is_ascii_digit() || matches!(c, '[' | ']' | '(' | ')' | '^' | ' ')
-            });
-            let word = word.to_lowercase();
-            if ANSWER.contains(&word.as_str()) {
-                topic.answer = true;
-            } else if FORWARD.contains(&word.as_str()) {
-                topic.forward = true;
-            } else {
-                break;
+        while let Some((sign, tail)) = sign(rest) {
+            match sign {
+                Sign::Answer => topic.answer = true,
+                Sign::Forward => topic.forward = true,
             }
-            let next = rest.get(at..).unwrap_or_default();
-            rest = next.trim_start_matches([':', '：', ' ', '\u{3000}', '\u{A0}']);
+            rest = tail;
         }
         rest.clone_into(&mut topic.text);
         topic
+    }
+
+    /// Whether the last who sent it passed it on: `Fwd: Re: x`, and not `Re: Fwd: x`.
+    pub(crate) fn passed_on(&self) -> bool {
+        matches!(sign(self.subject.trim()), Some((Sign::Forward, _)))
     }
 
     /// What it says about the messages before it. Anybody can write any id here: that somebody knows one does not say
@@ -386,24 +402,46 @@ impl Message {
         {
             signs.push("Return-Path");
         }
+        let class = value(CLASS);
+        if class.starts_with("report.") || class.starts_with("ipm.note.rules.") {
+            signs.push(CLASS);
+        }
         let post = matches!(
             user,
             "mailer-daemon" | "postmaster" | "mail-daemon" | "mailerdaemon"
         ) || user.starts_with("microsoftexchange329e");
-        let flat: String = user.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        if post
-            || ["noreply", "donotreply", "nichtantworten", "nepasrepondre"]
-                .iter()
-                .any(|one| flat.contains(one))
-        {
+        // `From: <>`, or none that can be read: there is nobody to answer.
+        let nobody = self
+            .field("From")
+            .is_some_and(|from| from.trim_end().ends_with("<>"));
+        if post || nobody || from.is_empty() || is_deaf(user) {
             signs.push("sender");
         }
-        let topic = self.topic().text.to_lowercase();
-        let away = AWAY
+        // People answer what a program wrote, and its subject stays: alone it says little.
+        let topic = self.topic();
+        let text = topic.text.to_lowercase();
+        let named = AWAY
             .iter()
-            .any(|words| topic.starts_with(words) || subject.starts_with(words));
+            .any(|words| text.starts_with(words) || subject.starts_with(words));
+        let hard = signs
+            .iter()
+            .any(|sign| !matches!(*sign, "X-Auto-Response-Suppress" | "sender"))
+            || post
+            || nobody;
+        let plain = !topic.answer
+            && !topic.forward
+            && AWAY
+                .iter()
+                .any(|words| subject.strip_prefix(words).is_some_and(ends_there));
+        let away = named && hard
+            || class.starts_with("ipm.note.rules.oof")
+            || plain
+                && (self.in_reply_to.is_empty() || {
+                    let answer = self.answer();
+                    answer.new_text().is_empty() || answer.quoted().is_empty()
+                });
         let failed = FAILED.iter().any(|words| subject.starts_with(words));
-        if away || failed && (post || signs.contains(&"Return-Path")) {
+        if named || failed && (post || signs.contains(&"Return-Path")) {
             signs.push("subject");
         }
         if report.is_some() {
@@ -435,6 +473,13 @@ impl Message {
             Some(Report::Opened { .. }) => Kind::Receipt,
             Some(Report::Complaint { .. }) => Kind::Complaint,
             None if failed && signs.contains(&"subject") => Kind::Failure,
+            None if class.starts_with("report.") => {
+                if class.ends_with(".ndr") || class.ends_with(".delayed") {
+                    Kind::Failure
+                } else {
+                    Kind::Receipt
+                }
+            }
             None if auto == "auto-replied" || away || replied => Kind::Away,
             None if list => Kind::List,
             None if signs.contains(&"List-Unsubscribe")
@@ -443,11 +488,80 @@ impl Message {
                 Kind::Bulk
             }
             // Exchange writes the wish for no answer also under what people write.
-            None if signs.iter().any(|sign| *sign != "X-Auto-Response-Suppress") => Kind::Program,
+            None if hard || is_deaf(user) => Kind::Program,
             None => Kind::Person,
         };
         Writer { is, signs }
     }
+}
+
+/// The field under which the class of a message from a file of Outlook is kept.
+pub(crate) const CLASS: &str = "X-Message-Class";
+
+/// Whether an address says that nobody reads it: `no-reply`, `noreply7`, `orders.noreply`, but not `noreplyson`.
+fn is_deaf(user: &str) -> bool {
+    const DEAF: [&str; 7] = [
+        "noreply",
+        "noreplies",
+        "donotreply",
+        "dontreply",
+        "nichtantworten",
+        "nepasrepondre",
+        "noresponder",
+    ];
+    let words: Vec<&str> = user
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .take(20)
+        .collect();
+    (0..words.len()).any(|from| {
+        let mut whole = String::new();
+        words.iter().skip(from).take(4).any(|word| {
+            whole.push_str(word);
+            DEAF.contains(&whole.trim_end_matches(|c: char| c.is_ascii_digit()))
+        })
+    })
+}
+
+/// Whether the words of a program before a subject end here: `: Order`, ` (back on Monday)`, ` Re: Order`, and not
+/// ` on Friday - who is in?`.
+fn ends_there(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    !rest.ends_with(['?', '？'])
+        && (rest.is_empty()
+            || rest.starts_with([
+                ':', '：', '(', '（', '[', '【', ',', '，', '.', '。', '!', '！', '-', '–', '—',
+                '|', '/',
+            ])
+            || sign(rest).is_some())
+}
+
+/// What stands before a subject.
+enum Sign {
+    Answer,
+    Forward,
+}
+
+/// The `Re:` or `Fwd:` a subject begins with, and what is behind it.
+fn sign(subject: &str) -> Option<(Sign, &str)> {
+    let at = subject.find([':', '：'])?;
+    let head = subject.get(..at).unwrap_or_default().trim();
+    // "Re[2]:", "Re (3):", "RE^2:".
+    let word = head.trim_end_matches(|c: char| {
+        c.is_ascii_digit() || matches!(c, '[' | ']' | '(' | ')' | '^' | ' ')
+    });
+    let word = word.to_lowercase();
+    let sign = if ANSWER.contains(&word.as_str()) {
+        Sign::Answer
+    } else if FORWARD.contains(&word.as_str()) {
+        Sign::Forward
+    } else {
+        return None;
+    };
+    let rest = subject.get(at..).unwrap_or_default();
+    Some((
+        sign,
+        rest.trim_start_matches([':', '：', ' ', '\u{3000}', '\u{A0}']),
+    ))
 }
 
 /// Base64 without looking at what does not belong to it.

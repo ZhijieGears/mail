@@ -1,7 +1,7 @@
 //! What mail programs and people write around a message, in many languages. All in small letters.
 
 /// Verbs of the line above a quoted message: "On … Ann wrote:".
-pub(crate) const WROTE: [&str; 41] = [
+pub(crate) const WROTE: [&str; 46] = [
     "wrote",
     "writes",
     "schrieb",
@@ -43,6 +43,11 @@ pub(crate) const WROTE: [&str; 41] = [
     "كتب",
     "napisao",
     "kirjutas",
+    "נכתב על ידי",
+    "نوشت",
+    "のメール",
+    "쓴 글",
+    "님이 작성",
 ];
 
 /// With what such a line begins, followed by a space.
@@ -73,55 +78,66 @@ pub(crate) const LEADS: [&str; 24] = [
     "于",
 ];
 
-/// Words between dashes, or alone on a line, above a message that follows as it was.
-pub(crate) const PARTED: [&str; 44] = [
+/// Words between dashes, or alone on a line, above an older message.
+pub(crate) const PARTED: [&str; 29] = [
     "original message",
     "original-nachricht",
     "originalnachricht",
     "original appointment",
     "replied message",
-    "forwarded message",
-    "forward message",
-    "forwarded by",
-    "forwarded mail",
     "ursprüngliche nachricht",
-    "weitergeleitete nachricht",
     "message d'origine",
     "message d’origine",
     "message original",
-    "message transféré",
     "mensaje original",
-    "mensaje reenviado",
     "messaggio originale",
-    "messaggio inoltrato",
     "mensagem original",
-    "mensagem encaminhada",
     "oorspronkelijk bericht",
-    "doorgestuurd bericht",
     "ursprungligt meddelande",
     "originalmeddelande",
-    "vidarebefordrat meddelande",
     "opprinnelig melding",
     "oprindelig meddelelse",
     "alkuperäinen viesti",
     "wiadomość oryginalna",
     "oryginalna wiadomość",
-    "přeposlaná zpráva",
     "původní zpráva",
     "исходное сообщение",
-    "пересылаемое сообщение",
     "orijinal mesaj",
     "原始邮件",
     "邮件原件",
     "原始郵件",
     "回复的原邮件",
-    "转发的邮件",
-    "转发邮件信息",
     "元のメッセージ",
     "원본 메시지",
 ];
 
-/// The same without dashes, a whole line.
+/// The same above one that is passed on.
+pub(crate) const PASSED: [&str; 17] = [
+    "forwarded message",
+    "forward message",
+    "forwarded by",
+    "forwarded mail",
+    "weitergeleitete nachricht",
+    "message transféré",
+    "mensaje reenviado",
+    "messaggio inoltrato",
+    "mensagem encaminhada",
+    "doorgestuurd bericht",
+    "vidarebefordrat meddelande",
+    "přeposlaná zpráva",
+    "пересылаемое сообщение",
+    "转发的邮件",
+    "转发邮件信息",
+    "轉寄的郵件",
+    "전달된 메시지",
+];
+
+/// What stands before words that are added below a signature.
+pub(crate) const AFTER: [&str; 11] = [
+    "ps", "p.s", "pps", "p.p.s", "nb", "n.b", "p/s", "又及", "附言", "追伸", "추신",
+];
+
+/// The same without dashes, a whole line, always above one that is passed on.
 pub(crate) const BEGINS: [&str; 12] = [
     "begin forwarded message",
     "anfang der weitergeleiteten nachricht",
@@ -183,6 +199,7 @@ pub(crate) const LABELS: [(Label, &[&str]); 5] = [
             "发信人",
             "expéditeur",
             "remitente",
+            "发送人",
         ],
     ),
     (
@@ -239,6 +256,13 @@ pub(crate) const LABELS: [(Label, &[&str]); 5] = [
             "enviado em",
             "envoyé le",
             "enviada",
+            "发件时间",
+            "تاريخ الإرسال",
+            "ส่ง",
+            "ส่งเมื่อ",
+            "изпратено",
+            "poslano",
+            "išsiųsta",
         ],
     ),
     (
@@ -273,6 +297,11 @@ pub(crate) const LABELS: [(Label, &[&str]); 5] = [
             "kepada",
             "destinataire",
             "destinatario",
+            "до",
+            "prima",
+            "za",
+            "ถึง",
+            "받는 이",
         ],
     ),
     (
@@ -326,6 +355,9 @@ pub(crate) const LABELS: [(Label, &[&str]); 5] = [
             "chủ đề",
             "perihal",
             "subjek",
+            "เรื่อง",
+            "относно",
+            "zadeva",
         ],
     ),
 ];
@@ -512,7 +544,7 @@ pub(crate) const FORWARD: [&str; 24] = [
 ];
 
 /// How the subject of an answer begins that a program writes while somebody is away.
-pub(crate) const AWAY: [&str; 38] = [
+pub(crate) const AWAY: [&str; 54] = [
     "out of office",
     "out of the office",
     "automatic reply",
@@ -548,9 +580,25 @@ pub(crate) const AWAY: [&str; 38] = [
     "自动答复",
     "自動返信",
     "自動応答",
+    "自動回信",
+    "外出中",
     "부재 중",
+    "부재중",
     "자동 회신",
+    "자동 응답",
     "不在",
+    "nieobecność",
+    "autoodpowiedź",
+    "automatisch antwoorden",
+    "mimo kancelář",
+    "automatikus válasz",
+    "răspuns automat",
+    "αυτόματη απάντηση",
+    "автоматична відповідь",
+    "رد تلقائي",
+    "תשובה אוטומטית",
+    "ตอบกลับอัตโนมัติ",
+    "trả lời tự động",
 ];
 
 /// How the subject of a failure begins or what it holds, where the report itself is not in the form of RFC 3464.

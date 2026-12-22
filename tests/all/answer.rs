@@ -66,11 +66,6 @@ fn a_header_or_a_line_above_the_quote() {
             By::Line,
         ),
         (
-            "---------- Forwarded message ---------\nFrom: Ann <ann@example.com>",
-            By::Line,
-        ),
-        ("Begin forwarded message:\n\nFrom: Ann", By::Line),
-        (
             "From: Ann Lee <ann@example.com>\nSent: Tuesday, March 3, 2026 10:00\nTo: Bob\nSubject: Order",
             By::Header,
         ),
@@ -79,7 +74,7 @@ fn a_header_or_a_line_above_the_quote() {
             By::Header,
         ),
         (
-            "*From:* Ann\n*Date:* Tuesday\n*To:* Bob\n*Subject:* Order",
+            "*From:* Ann\n*Date:* Tuesday, March 3, 2026 10:00\n*To:* Bob\n*Subject:* Order",
             By::Header,
         ),
         (
@@ -91,7 +86,7 @@ fn a_header_or_a_line_above_the_quote() {
             By::Header,
         ),
         (
-            "發件者: x\n寄件者: Ann\n寄件日期: 2026年3月3日\n收件者: Bob\n主旨: 訂單",
+            "發件者: x\n寄件者: Ann\n寄件日期: 2026年3月3日 上午 10:00\n收件者: Bob\n主旨: 訂單",
             By::Header,
         ),
         (
@@ -99,7 +94,7 @@ fn a_header_or_a_line_above_the_quote() {
             By::Header,
         ),
         (
-            "보낸 사람: Ann\n보낸 날짜: 2026년 3월 3일\n받는 사람: Bob\n제목: 주문",
+            "보낸 사람: Ann\n보낸 날짜: 2026년 3월 3일 10:00\n받는 사람: Bob\n제목: 주문",
             By::Header,
         ),
         (
@@ -360,4 +355,220 @@ fn whose_the_older_ones_are() {
     );
     assert_eq!(older[2].subject, "订单");
     assert!(letter("", "Hello\nFrom: here\n").older().is_empty());
+}
+
+/// A message that nothing says is an answer.
+fn first(text: &str) -> Answer {
+    letter("", text).answer()
+}
+
+#[test]
+fn what_a_person_writes_in_a_first_message_is_all_there() {
+    for text in [
+        "Please book a truck:\n\nFrom: Hamburg\nDate: 2 March 2026\nTo: Berlin\nSubject: 5 pallets\n\nCall me when done.",
+        "Prices:\n--\n5 boxes at 10\n--\n6 boxes at 9\nPlease confirm the second.",
+        "Prices:\n--\n5 boxes at 10, please confirm that.",
+        "Rule:\n> 5 boxes: 10% off\n\nPlease confirm.",
+        "On Monday 2 March 2026 the customer wrote:\nfive boxes. We need them by Friday.",
+        "客户在2026年3月2日写道：\n我们需要五箱。请周五前发货。",
+        "Sent from my iPhone the order did not work.\nPlease send five.",
+        "This message is confidential: we want five boxes, and please do not tell others.\n\nSend them on Friday.",
+        "请按以下地址发货：\n\n收件人：李明\n电话：000\n地址：北京\n\n谢谢，周五前到。",
+    ] {
+        assert_eq!(first(text).new_text(), text);
+        assert_eq!(first(text).sure, Sure::High, "{text}");
+    }
+    // An older message copied in is told apart, but nobody misses it.
+    let older = "On 2 Mar 2026 Li <li@example.org> wrote:\n> five boxes";
+    let found = first(&format!("See what he wants.\n\n{older}"));
+    assert_eq!(found.new_text(), format!("See what he wants.\n\n{older}"));
+    assert_eq!(
+        (found.forwarded().as_str(), found.sure),
+        (older, Sure::Medium)
+    );
+}
+
+#[test]
+fn an_order_in_an_answer_is_cut_only_with_a_doubt() {
+    let found = answer(
+        "Please book:\n\nFrom: Hamburg\nDate: 2 March 2026\nTo: Berlin\nSubject: 5 pallets\n",
+    );
+    assert_eq!(found.sure, Sure::Medium);
+    let found = answer("Yes.\n\n> How many?\n");
+    assert_eq!(
+        (found.new_text().as_str(), found.sure),
+        ("Yes.", Sure::Medium)
+    );
+}
+
+#[test]
+fn words_below_a_signature_are_new() {
+    let found =
+        first("Please send five.\n\nBest regards,\nLi Ming\n\nPS: And two red ones, urgent.");
+    assert_eq!(
+        found.new_text(),
+        "Please send five.\n\nPS: And two red ones, urgent."
+    );
+    assert_eq!(found.signature(), "Best regards,\nLi Ming");
+    let found = first("请发五箱。\n\n谢谢\n李明\n\n又及：红色的两箱。");
+    assert_eq!(found.new_text(), "请发五箱。\n\n又及：红色的两箱。");
+}
+
+#[test]
+fn a_signature_below_two_dashes() {
+    let found = first("Please send five.\n\n-- \nLi Ming\nExample Co., Ltd.\n");
+    assert_eq!(
+        (found.signature().as_str(), found.sure),
+        ("-- \nLi Ming\nExample Co., Ltd.", Sure::High)
+    );
+    // Without the space it is no mark of a program.
+    let found = first("Please send five.\n\n--\nLi Ming\nExample Co., Ltd.\n");
+    assert_eq!(
+        (found.signature().as_str(), found.sure),
+        ("--\nLi Ming\nExample Co., Ltd.", Sure::Medium)
+    );
+}
+
+#[test]
+fn what_is_passed_on_is_part_of_what_people_are_shown() {
+    let below = "From: Zhang <zhang@customer.example>\nDate: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Boxes\nTo: Li <li@example.org>\n\nI want five boxes.";
+    for (head, above) in [
+        // Without a word in the subject the line says it.
+        (
+            "Subject: Fwd: Boxes\n",
+            "---------- Forwarded message ---------\n",
+        ),
+        (
+            "Subject: Re: Boxes\n",
+            "---------- Forwarded message ---------\n",
+        ),
+        ("Subject: Re: Boxes\n", "Begin forwarded message:\n\n"),
+        (
+            "Subject: 转发：Boxes\n",
+            "---------- 转发的邮件 ----------\n",
+        ),
+        // The subject says it: Outlook writes the same line for both.
+        (
+            "Subject: FW: Re: Boxes\nIn-Reply-To: <a@example.com>\n",
+            "-----Original Message-----\n",
+        ),
+        ("Subject: WG: Boxes\n", ""),
+        ("Subject: Boxes\n", ""),
+    ] {
+        let found = letter(
+            head,
+            &format!("Please look after this.\n\n{above}{below}\n"),
+        )
+        .answer();
+        assert_eq!(
+            found.forwarded(),
+            format!("{above}{below}"),
+            "{head}{above}"
+        );
+        assert_eq!(
+            found.new_text(),
+            format!("Please look after this.\n\n{above}{below}"),
+            "{head}{above}"
+        );
+        assert_eq!(found.quoted(), "", "{head}{above}");
+    }
+    // The subject of an answer to a message that was passed on.
+    let found = letter(
+        "Subject: Re: Fwd: Boxes\n",
+        &format!("Yes.\n\n-----Original Message-----\n{below}\n"),
+    )
+    .answer();
+    assert_eq!(found.new_text(), "Yes.");
+    // The same in HTML.
+    for html in [
+        "<div>Please look.</div><div class=\"gmail_quote\"><div class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Zhang</div>Five boxes.</div>",
+        "<p>Please look.</p><div class=\"moz-forward-container\">-------- Forwarded Message --------<br>Five boxes.</div>",
+    ] {
+        let found = mail(&format!(
+            "From: li@example.org\nSubject: Fwd: x\nContent-Type: text/html\n\n{html}"
+        ))
+        .answer();
+        assert!(
+            found.new_text().contains("Five boxes.") && found.quoted().is_empty(),
+            "{found:?}"
+        );
+        assert_eq!(found.sure, Sure::High);
+    }
+}
+
+#[test]
+fn lines_above_a_quote_that_programs_leave_out_of_it() {
+    let html = |html: &str| {
+        mail(&format!(
+            "From: li@example.org\nSubject: Re: x\nContent-Type: text/html\n\n{html}"
+        ))
+        .answer()
+    };
+    // NetEase, as mail.163.com writes it.
+    let found = html(
+        "<p>Five.</p><p>At 2026-03-02 09:00:00, \"Orders\" &lt;orders@example.com&gt; wrote:</p><blockquote id=\"isReplyContent\">How many?</blockquote>",
+    );
+    assert_eq!(
+        (found.new_text().as_str(), found.sure),
+        ("Five.", Sure::High)
+    );
+    // Gmail, when somebody answers between the lines.
+    let found = html(
+        "<div class=\"gmail_quote\"><div class=\"gmail_attr\">On 2 Mar 2026 Ann wrote:<br></div><blockquote class=\"gmail_quote\">How many?</blockquote><div>Five.</div><blockquote class=\"gmail_quote\">Which colour?</blockquote><div>Red.</div></div>",
+    );
+    assert_eq!(
+        (found.new_text().as_str(), found.sure),
+        ("Five.\n\nRed.", Sure::High)
+    );
+}
+
+#[test]
+fn lines_in_more_languages() {
+    for above in [
+        "\u{202b}בתאריך יום ב׳, 2 במרץ 2026 ב-9:00 מאת \u{202a}Ann\u{202c}\u{200f} <\u{202a}ann@example.com\u{202c}\u{200f}>:\u{202c}",
+        "در تاریخ دوشنبه ۲ مارس ۲۰۲۶،\u{200f} ۹:۰۰ Ann <ann@example.com> نوشت:",
+        "2026/03/02 9:00、Annさんのメール：",
+        "2026-03-02 오전 9:00에 Ann 이(가) 쓴 글:",
+        "------------------&nbsp;原始邮件&nbsp;------------------",
+    ] {
+        let found = answer(&format!("Five.\n\n{above}\n> How many?\n"));
+        assert_eq!(
+            (found.new_text().as_str(), found.sure),
+            ("Five.", Sure::High),
+            "{above}"
+        );
+    }
+    let older = letter(
+        "",
+        "On \u{202a}2 Mar 2026 9:00\u{202c} <\u{202a}ann@example.com\u{202c}> wrote:\n> x",
+    )
+    .older();
+    assert_eq!(older[0].from.email, "ann@example.com");
+}
+
+#[test]
+fn whose_it_is_without_an_empty_line_or_in_a_table() {
+    let older = letter("Subject: Re: x\n", "Five.\n\n发件人： Ann\n发送时间： 2026-03-02 09:00\n收件人： li@example.org\n主题： Your order\nHow many?").older();
+    assert_eq!(
+        (older[0].from.name.as_str(), older[0].subject.as_str()),
+        ("Ann", "Your order")
+    );
+    let older = mail("From: li@example.org\nSubject: Re: x\nContent-Type: text/html\n\nFive.<table><tr><td>发件人</td><td>Ann&lt;ann@example.com&gt;</td></tr><tr><td>发送日期</td><td>2026年03月02日 09:00</td></tr><tr><td>主题</td><td>Your order</td></tr></table>").older();
+    assert_eq!(
+        (older[0].from.email.as_str(), older[0].subject.as_str()),
+        ("ann@example.com", "Your order")
+    );
+}
+
+#[test]
+fn very_many_pieces_are_not_parted() {
+    let text = "> a\nb\n".repeat(50_000);
+    let found = answer(&text);
+    assert_eq!((found.pieces.len(), found.sure), (10_000, Sure::Low));
+    let all: String = found
+        .pieces
+        .iter()
+        .map(|piece| piece.text.as_str())
+        .collect();
+    assert_eq!(all, text);
 }

@@ -276,6 +276,24 @@ fn what_is_no_letter() {
         ["other_item: IPM.Appointment"]
     );
     assert_eq!(problems(&of("IPM.Note.SMIME")), ["encrypted"]);
+    // [MS-OXOMSG] 2.2.2.1 and [MS-OXORULE] 2.2.2.
+    for (class, is) in [
+        ("REPORT.IPM.Note.NDR", mail::Kind::Failure),
+        ("REPORT.IPM.Note.DR", mail::Kind::Receipt),
+        ("REPORT.IPM.Note.IPNRN", mail::Kind::Receipt),
+        ("IPM.Note.Rules.OofTemplate.Microsoft", mail::Kind::Away),
+        (
+            "IPM.Note.Rules.ReplyTemplate.Microsoft",
+            mail::Kind::Program,
+        ),
+    ] {
+        let message = of(class);
+        assert_eq!(
+            (message.writer().is, message.problems.len()),
+            (is, 0),
+            "{class}"
+        );
+    }
     assert_eq!(problems(&of("IPM.Note.SMIME.MultipartSigned")), ["sealed"]);
 }
 
