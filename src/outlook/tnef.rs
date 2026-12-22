@@ -133,6 +133,7 @@ pub(super) fn read(
                     }
                 }
             }
+            0x0007_8008 => plain.put(tag::CLASS, kind::NARROW, data.to_vec()),
             0x0001_8004 => plain.put(tag::SUBJECT, kind::NARROW, data.to_vec()),
             0x0002_800C => plain.put(tag::BODY, kind::NARROW, data.to_vec()),
             0x0003_8005 => {

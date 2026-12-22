@@ -7,6 +7,8 @@ use crate::letters;
 
 /// The properties that are read here.
 pub(super) mod tag {
+    pub(crate) const IMPORTANCE: u16 = 0x0017;
+    pub(crate) const CLASS: u16 = 0x001A;
     pub(crate) const SUBJECT: u16 = 0x0037;
     pub(crate) const SUBMITTED: u16 = 0x0039;
     pub(crate) const BEHALF_NAME: u16 = 0x0042;
@@ -41,7 +43,9 @@ pub(super) mod tag {
     pub(crate) fn wanted(id: u16) -> bool {
         matches!(
             id,
-            SUBJECT
+            IMPORTANCE
+                | CLASS
+                | SUBJECT
                 | SUBMITTED
                 | BEHALF_NAME
                 | BEHALF_ADDRESS

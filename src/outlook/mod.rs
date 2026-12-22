@@ -9,7 +9,7 @@ mod tnef;
 use crate::error::{Error, Trouble};
 use crate::html::{self, From};
 use crate::letters;
-use crate::message::{Address, Attachment, Message, Place};
+use crate::message::{Address, Attachment, Field, Message, Place};
 use crate::name;
 use crate::read::{Room, internet};
 use props::{Props, tag};
@@ -95,6 +95,18 @@ fn build(mut from: Mapi, room: &mut Room, number: &str) -> Message {
     }
     if from.more {
         message.tell(Trouble::TooManyParts, "");
+    }
+    class(props, &mut message);
+    let importance = match props.number(tag::IMPORTANCE) {
+        Some(0) => Some("low"),
+        Some(2) => Some("high"),
+        _ => None,
+    };
+    if let Some(value) = importance.filter(|_| message.field("Importance").is_none()) {
+        message.fields.push(Field {
+            name: "Importance".to_owned(),
+            value: value.to_owned(),
+        });
     }
     if message.from.is_empty() {
         let who = [tag::BEHALF_NAME, tag::BEHALF_ADDRESS, tag::BEHALF_SMTP];
@@ -182,6 +194,24 @@ fn build(mut from: Mapi, room: &mut Room, number: &str) -> Message {
         }
     }
     message
+}
+
+/// Says so if it is something else than a letter: [MS-OXOMSG] 2.2.2.1, [MS-OXCMSG] 2.2.1.3.
+fn class(props: &Props, message: &mut Message) {
+    let written = props.text(tag::CLASS).unwrap_or_default();
+    let class = written.trim().to_ascii_lowercase();
+    if class.starts_with("ipm.note.smime.multipartsigned") {
+        message.tell(Trouble::Sealed, "");
+    } else if class.starts_with("ipm.note.smime") {
+        message.tell(Trouble::Encrypted, "");
+    }
+    let letters = ["ipm.note", "ipm.microsoft mail.note", "ipm.post", "report."];
+    if !(class.is_empty() || class == "ipm" || letters.iter().any(|one| class.starts_with(one))) {
+        message.tell(
+            Trouble::OtherItem(written.trim().chars().take(100).collect()),
+            "",
+        );
+    }
 }
 
 /// A message holds its text up to three times: plain, as HTML, and as RTF that may hold either.

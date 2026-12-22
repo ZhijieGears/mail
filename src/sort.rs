@@ -1,6 +1,9 @@
 //! Where a message belongs, and whether a person wrote it.
 
+use jiff::ZonedDateTime;
+
 use crate::message::Message;
+use crate::read::date_of;
 use crate::report::{Doing, Report};
 use crate::words::{ANSWER, AWAY, FAILED, FORWARD};
 
@@ -132,6 +135,18 @@ impl Mark {
         }
         found
     }
+}
+
+/// How much the sender says it hurries. See [`Message::urgency`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Urgency {
+    /// It can wait.
+    Low,
+    /// It says nothing, or that it is as others are.
+    #[default]
+    Normal,
+    /// It is marked as important or urgent. Advertising often is.
+    High,
 }
 
 /// Who wrote a message, as far as it can be told.
@@ -276,6 +291,29 @@ impl Message {
         look(&self.subject, At::Subject);
         look(&self.text, At::Text);
         found
+    }
+
+    /// How much the sender says it hurries, in one of the four fields programs write it to.
+    pub fn urgency(&self) -> Urgency {
+        for name in ["Importance", "X-Priority", "X-MSMail-Priority", "Priority"] {
+            let value = self.field(name).unwrap_or_default().trim().to_lowercase();
+            // `1 (Highest)` to `5 (Lowest)`.
+            let word = value.split([' ', '(']).next().unwrap_or_default();
+            match word {
+                "high" | "highest" | "urgent" | "1" | "2" => return Urgency::High,
+                "low" | "lowest" | "non-urgent" | "4" | "5" => return Urgency::Low,
+                "" => {}
+                _ => return Urgency::Normal,
+            }
+        }
+        Urgency::Normal
+    }
+
+    /// When the last server took it: the date of the topmost `Received`, which your own server wrote. `date` is what
+    /// the sender says, and may be anything.
+    pub fn arrived(&self) -> Option<ZonedDateTime> {
+        let (_, date) = self.field("Received")?.rsplit_once(';')?;
+        date_of(date)
     }
 
     /// Whether a person wrote it or a program. Ask before a program answers.

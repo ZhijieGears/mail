@@ -202,6 +202,10 @@ impl Reader<'_> {
             body.text = html::page(&body.html).text;
         }
         message.text = body.text;
+        // PGP without MIME: the letter itself is packed text.
+        if message.text.contains("-----BEGIN PGP MESSAGE-----") {
+            message.tell(Trouble::Encrypted, &first);
+        }
         #[cfg(feature = "outlook")]
         if message.text.trim().is_empty() {
             // Outlook may put the letter itself into the `winmail.dat`.
@@ -294,19 +298,7 @@ impl Reader<'_> {
                 "date" => {
                     date += 1;
                     if date == 1 {
-                        // Comments and space may stand anywhere: `09 (morning) : 55`.
-                        let written = uncomment(&String::from_utf8_lossy(&clean));
-                        let written: Vec<&str> = written.split(':').map(str::trim).collect();
-                        let mut written = written.join(":");
-                        // The seconds may be left out.
-                        if let Some((_, tail)) = written.split_once(':')
-                            && !tail.contains(':')
-                        {
-                            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-                            written.insert_str(written.len() - tail.len() + digits, ":00");
-                        }
-                        let parsed = HeaderForm::Date.parse(written.as_bytes());
-                        message.date = parsed.value().as_datetime().as_ref().and_then(when);
+                        message.date = date_of(&String::from_utf8_lossy(&clean));
                         if message.date.is_none() {
                             troubles.push(Trouble::BadDate);
                         }
@@ -687,6 +679,23 @@ fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
         }
     }
     good
+}
+
+/// A date as RFC 5322 has it, also in its old ways.
+pub(crate) fn date_of(text: &str) -> Option<jiff::ZonedDateTime> {
+    // Comments and space may stand anywhere: `09 (morning) : 55`.
+    let text = uncomment(text);
+    let text: Vec<&str> = text.split(':').map(str::trim).collect();
+    let mut text = text.join(":");
+    // The seconds may be left out.
+    if let Some((_, tail)) = text.split_once(':')
+        && !tail.contains(':')
+    {
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        text.insert_str(text.len() - tail.len() + digits, ":00");
+    }
+    let parsed = HeaderForm::Date.parse(text.as_bytes());
+    parsed.value().as_datetime().as_ref().and_then(when)
 }
 
 fn when(at: &mail_parser::DateTime) -> Option<jiff::ZonedDateTime> {

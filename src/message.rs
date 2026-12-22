@@ -37,7 +37,7 @@ pub struct Message {
     pub html: Option<String>,
     /// Everything else, in its order.
     pub attachments: Vec<Attachment>,
-    /// All header fields in their order.
+    /// All header fields in their order. A file of Outlook has them only for what came by the Internet.
     pub fields: Vec<Field>,
     /// What is not as it should be.
     pub problems: Vec<Problem>,

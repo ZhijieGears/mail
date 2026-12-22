@@ -257,6 +257,29 @@ fn tnef() -> Vec<u8> {
 }
 
 #[test]
+fn what_is_no_letter() {
+    let of = |class: &str| {
+        let mut file = File::create(Cursor::new(Vec::new())).unwrap();
+        storage(
+            &mut file,
+            "",
+            32,
+            &[(0x1A, wide(class)), (0x37, wide("x")), (0x17, long(2))],
+        );
+        file.flush().unwrap();
+        bytes(&file.into_inner().into_inner())
+    };
+    assert!(of("IPM.Note").problems.is_empty());
+    assert_eq!(of("IPM.Note").urgency(), mail::Urgency::High);
+    assert_eq!(
+        problems(&of("IPM.Appointment")),
+        ["other_item: IPM.Appointment"]
+    );
+    assert_eq!(problems(&of("IPM.Note.SMIME")), ["encrypted"]);
+    assert_eq!(problems(&of("IPM.Note.SMIME.MultipartSigned")), ["sealed"]);
+}
+
+#[test]
 fn a_winmail_dat() {
     let message = bytes(&tnef());
     assert_eq!(

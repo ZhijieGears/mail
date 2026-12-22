@@ -1,4 +1,4 @@
-use mail::{At, Kind, Letters, Mark};
+use mail::{At, Kind, Letters, Mark, Urgency};
 
 use super::letter;
 
@@ -184,4 +184,28 @@ fn who_wrote_it() {
         "program",
     ];
     assert_eq!(kinds.map(Kind::code), codes);
+}
+
+#[test]
+fn urgency_and_arrival() {
+    for (head, meant) in [
+        ("", Urgency::Normal),
+        ("Importance: high\n", Urgency::High),
+        ("X-Priority: 1 (Highest)\n", Urgency::High),
+        ("X-Priority: 3\nPriority: urgent\n", Urgency::Normal),
+        ("X-Priority: 5\n", Urgency::Low),
+        ("Priority: non-urgent\n", Urgency::Low),
+    ] {
+        assert_eq!(letter(head, "").urgency(), meant, "{head}");
+    }
+    let message = letter(
+        "Received: from a.example (a.example [192.0.2.1]) by mx.example.com with ESMTPS id x;\n Tue, 3 Mar 2026 10:00:05 +0800 (CST)\n\
+         Received: by a.example; Tue, 3 Mar 2020 10:00:00 +0800\nDate: Fri, 1 Jan 2038 00:00:00 +0000\n",
+        "",
+    );
+    assert_eq!(
+        message.arrived().unwrap().timestamp().to_string(),
+        "2026-03-03T02:00:05Z"
+    );
+    assert_eq!(letter("", "").arrived(), None);
 }

@@ -84,6 +84,8 @@ pub enum Trouble {
     Sealed,
     /// What it says is not in the message but elsewhere, or in several messages.
     Elsewhere,
+    /// It is no letter but something else Outlook keeps, such as `IPM.Appointment`: only what letters have too was read.
+    OtherItem(String),
     /// Something in a file of Outlook is damaged: what.
     Damaged(&'static str),
 }
@@ -108,6 +110,7 @@ impl Trouble {
             Self::Encrypted => "encrypted",
             Self::Sealed => "sealed",
             Self::Elsewhere => "elsewhere",
+            Self::OtherItem(_) => "other_item",
             Self::Damaged(_) => "damaged",
         }
     }
@@ -126,6 +129,7 @@ impl Trouble {
             | Self::Encrypted
             | Self::Sealed
             | Self::Elsewhere
+            | Self::OtherItem(_)
             | Self::Damaged(_) => true,
             Self::BadBoundary
             | Self::OtherLetters(_)
@@ -140,7 +144,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.what.code())?;
         match &self.what {
-            Trouble::UnknownEncoding(what) => write!(f, ": {what}")?,
+            Trouble::UnknownEncoding(what) | Trouble::OtherItem(what) => write!(f, ": {what}")?,
             Trouble::OtherLetters(what)
             | Trouble::RepeatedField(what)
             | Trouble::BadAddress(what)

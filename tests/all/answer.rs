@@ -278,3 +278,68 @@ fn codes() {
     assert_eq!(all.map(By::code), codes);
     assert!(Sure::Low < Sure::Medium && Sure::Medium < Sure::High);
 }
+
+#[test]
+fn notices_of_lawyers() {
+    let found = letter("", "Please send 5.\n\nBest regards\nAnn\n\nThis e-mail and any attachments are confidential.\nDelete it.\n").answer();
+    assert_eq!(found.new_text(), "Please send 5.");
+    assert_eq!(
+        found.signature(),
+        "Best regards\nAnn\n\nThis e-mail and any attachments are confidential.\nDelete it."
+    );
+    let found = letter(
+        "",
+        "已收到。\n\n本邮件及其附件含有保密信息，仅限于发送给上面地址中列出的个人。\n",
+    )
+    .answer();
+    assert_eq!(
+        (found.new_text().as_str(), found.pieces[1].by),
+        ("已收到。", By::Notice)
+    );
+    // Where it is all there is, it is what somebody wrote.
+    assert_eq!(
+        letter("", "Disclaimer: I do not know.\n")
+            .answer()
+            .pieces
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn whose_the_older_ones_are() {
+    let message = letter(
+        "Subject: WG: Order\n",
+        "Please look at this.\n\n-----Original Message-----\nFrom: Bob Ray [mailto:bob@example.org]\nSent: Tuesday, March 3, 2026 10:00\n\
+         To: Orders <orders@example.com>;\n Ann <ann@example.com>\nSubject: Order 17\n\nWhere is it?\n\n\
+         On 2 Mar 2026 Orders <orders@example.com> wrote:\n> It is on its way.\n>\n> 发件人: \"王\" <wang@example.net>\n> 发送时间: 2026年3月1日\n> 主题: 订单\n>\n> 请发货\n",
+    );
+    let older = message.older();
+    assert_eq!(older.len(), 3, "{older:?}");
+    assert_eq!(
+        (older[0].from.name.as_str(), older[0].from.email.as_str()),
+        ("Bob Ray", "bob@example.org")
+    );
+    assert_eq!(
+        (older[0].sent.as_str(), older[0].subject.as_str()),
+        ("Tuesday, March 3, 2026 10:00", "Order 17")
+    );
+    assert_eq!(
+        older[0].to,
+        "Orders <orders@example.com>; Ann <ann@example.com>"
+    );
+    assert_eq!(
+        (older[1].from.name.as_str(), older[1].from.email.as_str()),
+        ("", "orders@example.com")
+    );
+    assert_eq!(
+        older[1].above,
+        "On 2 Mar 2026 Orders <orders@example.com> wrote:"
+    );
+    assert_eq!(
+        (older[2].from.name.as_str(), older[2].from.email.as_str()),
+        ("王", "wang@example.net")
+    );
+    assert_eq!(older[2].subject, "订单");
+    assert!(letter("", "Hello\nFrom: here\n").older().is_empty());
+}

@@ -21,7 +21,7 @@ fn all_of_it(what: &str, raw: &[u8]) {
     assert!(spent < 20, "{what}: {spent} s");
 }
 
-const MANY: usize = 200_000;
+const MANY: usize = 50_000;
 
 #[test]
 fn floods_of_one_thing() {

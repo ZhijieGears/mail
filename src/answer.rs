@@ -1,8 +1,10 @@
 //! What is new in a message, apart from what it quotes and from the signature.
 
 use crate::html::{Marked, Page, What};
-use crate::message::Message;
-use crate::words::{BEGINS, CLOSING, DEVICE, DEVICE_END, LABELS, LEADS, Label, PARTED, WROTE};
+use crate::message::{Address, Message};
+use crate::words::{
+    BEGINS, CLOSING, DEVICE, DEVICE_END, LABELS, LEADS, Label, NOTICE, PARTED, WROTE,
+};
 
 /// The text of a message in pieces. All pieces together are the text again, letter by letter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,7 +33,7 @@ pub enum Is {
     New,
     /// An older message, with the lines above it that say whose it is.
     Quoted,
-    /// The signature: the greeting at the end, name, telephone, "Sent from my …".
+    /// The signature: the greeting at the end, name, telephone, "Sent from my …", a notice of the firm's lawyers.
     Signature,
 }
 
@@ -57,6 +59,8 @@ pub enum By {
     Device,
     /// "Best regards" and a few short lines.
     Closing,
+    /// "This e-mail is confidential …": the words of a firm's lawyers.
+    Notice,
 }
 
 impl By {
@@ -72,6 +76,7 @@ impl By {
             Self::Dashes => "dashes",
             Self::Device => "device",
             Self::Closing => "closing",
+            Self::Notice => "notice",
         }
     }
 }
@@ -131,6 +136,167 @@ impl Message {
             topic.answer || topic.forward
         };
         split(&self.text, page.as_ref(), answers)
+    }
+}
+
+/// An older message, as far as a message that quotes or forwards it says whose it was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Older {
+    /// Who wrote it. The name or the address may be empty; anybody can write anything here.
+    pub from: Address,
+    /// When, in the words of the mail program: every program writes it in its own way. Empty if it stands in a line with
+    /// the name.
+    pub sent: String,
+    /// To whom, as it is written.
+    pub to: String,
+    /// Its subject.
+    pub subject: String,
+    /// All of what stands above it: the header, or the line "On … Ann wrote:".
+    pub above: String,
+}
+
+impl Message {
+    /// Whose messages this one quotes or forwards, from top to bottom. When a colleague forwards what a customer wrote,
+    /// the customer is found here, and not in `from`. A message that was forwarded as an attachment is in
+    /// [`Attachment::message`](crate::Attachment::message).
+    pub fn older(&self) -> Vec<Older> {
+        let mut lines = Vec::new();
+        for line in self.text.lines() {
+            let text = line.trim_start_matches(['>', ' ', '\t', '|']).trim_end();
+            lines.push(Line {
+                from: 0,
+                to: 0,
+                text,
+            });
+        }
+        let mut found: Vec<Older> = Vec::new();
+        let mut at = 0;
+        while at < lines.len() && found.len() < 100 {
+            if header(&lines, at) {
+                let (one, count) = copied(&lines, at);
+                found.push(one);
+                at += count;
+            } else if let Some(count) = wrote(&lines, at) {
+                let above: Vec<&str> = lines
+                    .iter()
+                    .skip(at)
+                    .take(count)
+                    .map(|line| line.text)
+                    .collect();
+                let above = above.join(" ");
+                found.push(Older {
+                    from: Address {
+                        email: address_in(&above).unwrap_or_default().to_owned(),
+                        ..Address::default()
+                    },
+                    above,
+                    ..Older::default()
+                });
+                at += count;
+            } else {
+                at += 1;
+            }
+        }
+        found
+    }
+}
+
+/// The first word that is an address.
+fn address_in(text: &str) -> Option<&str> {
+    let words = text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '<' | '>' | '(' | ')' | '[' | ']' | '"' | ',' | ';' | ':' | '：' | '，' | '；'
+            )
+    });
+    let mut all = words.filter(|word| {
+        let two = word.split_once('@');
+        two.is_some_and(|(user, domain)| {
+            !user.is_empty() && domain.contains('.') && !domain.contains('@')
+        })
+    });
+    all.next()
+}
+
+/// Reads a header that is copied into the text. How many lines it is.
+fn copied(lines: &[Line<'_>], at: usize) -> (Older, usize) {
+    let mut one = Older::default();
+    let mut seen: Vec<Label> = Vec::new();
+    let mut count = 0;
+    let mut empty = 0;
+    for line in lines.iter().skip(at).take(40) {
+        if line.text.is_empty() {
+            // Between its lines may stand one empty line each, where HTML was made to text.
+            empty += 1;
+            if empty > 1 {
+                break;
+            }
+            continue;
+        }
+        let value = match label(line.text) {
+            Some(label) if !seen.contains(&label) => {
+                seen.push(label);
+                let value = line
+                    .text
+                    .split_once([':', '：', '|'])
+                    .map_or("", |two| two.1);
+                value.trim_matches(|c: char| c.is_whitespace() || c == '*')
+            }
+            // A name again belongs to the letter below, or to the next header.
+            Some(_) => break,
+            // A long list goes on in the next line, but nothing behind an empty one.
+            None if empty == 0 => line.text,
+            None => break,
+        };
+        count += 1 + empty;
+        empty = 0;
+        let into = match seen.last() {
+            Some(Label::From) => {
+                if one.from == Address::default() {
+                    one.from = person(value);
+                } else if one.from.email.is_empty() {
+                    one.from.email = address_in(value).unwrap_or_default().to_owned();
+                }
+                None
+            }
+            Some(Label::Sent) => Some(&mut one.sent),
+            Some(Label::To) => Some(&mut one.to),
+            Some(Label::Subject) => Some(&mut one.subject),
+            Some(Label::Copy) | None => None,
+        };
+        if let Some(into) = into {
+            if !into.is_empty() {
+                into.push(' ');
+            }
+            into.push_str(value);
+        }
+    }
+    let above: Vec<&str> = lines
+        .iter()
+        .skip(at)
+        .take(count)
+        .map(|line| line.text)
+        .collect();
+    one.above = above.join("\n");
+    (one, count.max(1))
+}
+
+/// `Ann Lee <ann@example.com>`, `Ann Lee [mailto:ann@example.com]`, or only one of both.
+fn person(text: &str) -> Address {
+    let email = address_in(text).unwrap_or_default();
+    let head = text.find(['<', '[', '(']).unwrap_or(text.len());
+    let name = text.get(..head).unwrap_or_default();
+    let name =
+        name.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '*'));
+    Address {
+        name: if name == email {
+            String::new()
+        } else {
+            name.to_owned()
+        },
+        email: email.to_owned(),
+        group: None,
     }
 }
 
@@ -492,10 +658,19 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
         while from > 0 && is_new(from - 1) {
             from -= 1;
         }
+        // The words of the lawyers stand below the signature.
+        let mut end_here = end;
+        if let Some(at) = notice(lines.get(from..end).unwrap_or_default()) {
+            for kind in kinds.iter_mut().take(end).skip(from + at) {
+                *kind = (Is::Signature, By::Notice);
+            }
+            *sure = (*sure).min(Sure::Medium);
+            end_here = from + at;
+        }
         // Short lines of an answer between quotes are not searched for more than the clear sign.
         let last = !kinds.iter().skip(end).any(|kind| kind.0 == Is::New);
-        if let Some((at, by)) = signature(lines.get(from..end).unwrap_or_default(), last) {
-            for kind in kinds.iter_mut().take(end).skip(from + at) {
+        if let Some((at, by)) = signature(lines.get(from..end_here).unwrap_or_default(), last) {
+            for kind in kinds.iter_mut().take(end_here).skip(from + at) {
                 *kind = (Is::Signature, by);
             }
             if by == By::Closing {
@@ -504,6 +679,30 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
         }
         end = from;
     }
+}
+
+/// Where the last paragraphs begin that only a lawyer writes: each begins with such words, and nothing else follows but
+/// what goes with them.
+fn notice(lines: &[Line<'_>]) -> Option<usize> {
+    let begins = |at: usize| {
+        let Some(line) = lines.get(at) else {
+            return false;
+        };
+        let above = at.checked_sub(1).and_then(|above| lines.get(above));
+        if !above.is_none_or(|above| {
+            above.text.is_empty() || above.text.starts_with("--") || above.text.starts_with("__")
+        }) {
+            return false;
+        }
+        let head: String = line.text.chars().take(200).collect();
+        let head = plain(&head);
+        NOTICE.iter().any(|words| head.starts_with(words))
+    };
+    // It is long, and all of it at the end: seen from there, at most 60 lines.
+    let first = lines.len().saturating_sub(60);
+    (first..lines.len())
+        .find(|at| begins(*at))
+        .filter(|at| *at > 0)
 }
 
 /// A line as [`CLOSING`] has it.
