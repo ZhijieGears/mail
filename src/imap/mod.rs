@@ -393,6 +393,9 @@ pub struct Session {
     /// The server is waiting for something to happen; `woken` once it was told to stop.
     idle: bool,
     woken: bool,
+    /// Something came since the last [`Ask::Find`]. It may be told during any command, and only once: without this,
+    /// what comes just before the server waits would be found only with the next message.
+    news: bool,
     fault: Option<Fault>,
 }
 
@@ -409,6 +412,10 @@ impl fmt::Debug for Session {
 
 /// How many messages one command may name: more would make lines that some servers refuse.
 const IDS: usize = 500;
+/// How many numbers a search may give, where a server can write millions in a few letters.
+const FOUND: usize = 10_000_000;
+/// How many mailboxes a server may have.
+const BOXES: usize = 100_000;
 
 impl Session {
     /// A session on a new connection: the server speaks first.
@@ -428,6 +435,7 @@ impl Session {
             number: 0,
             idle: false,
             woken: false,
+            news: false,
             fault: None,
         }
     }
@@ -470,16 +478,17 @@ impl Session {
                 now.reply = Reply::Boxes(Vec::new());
                 vec![plain("LIST \"\" \"*\"")]
             }
-            Ask::Create(name) => vec![plain(&format!("CREATE {}", mailbox(name)?))],
+            Ask::Create(name) => vec![plain(&format!("CREATE {}", self.mailbox(name)?))],
             Ask::Open { name, change } => {
                 now.reply = Reply::Opened(Opened {
                     change: *change,
                     ..Opened::default()
                 });
                 let how = if *change { "SELECT" } else { "EXAMINE" };
-                vec![plain(&format!("{how} {}", mailbox(name)?))]
+                vec![plain(&format!("{how} {}", self.mailbox(name)?))]
             }
             Ask::Find(find) => {
+                self.news = false;
                 now.after = find.after;
                 now.reply = Reply::Found(Vec::new());
                 vec![plain(&searched(find)?)]
@@ -518,11 +527,11 @@ impl Session {
                 vec![plain(&format!(
                     "UID COPY {} {}",
                     numbers(ids)?,
-                    mailbox(to)?
+                    self.mailbox(to)?
                 ))]
             }
             Ask::Move { ids, to } => {
-                let (set, to) = (numbers(ids)?, mailbox(to)?);
+                let (set, to) = (numbers(ids)?, self.mailbox(to)?);
                 if self.can("MOVE") || self.can("IMAP4REV2") {
                     vec![plain(&format!("UID MOVE {set} {to}"))]
                 } else {
@@ -559,11 +568,7 @@ impl Session {
 
     /// Ends [`Ask::Wait`]. Send what [`send`](Self::send) gives, and go on until [`Step::Done`].
     pub fn wake(&mut self) {
-        let waits = self
-            .commands
-            .front()
-            .is_some_and(|one| one.kind == Kind::Idle);
-        if waits && !self.woken {
+        if self.doing(Kind::Idle) && !self.woken {
             self.woken = true;
             // Before the server has said that it waits, it would not understand this.
             if self.idle {
@@ -587,21 +592,41 @@ impl Session {
         step
     }
 
+    fn doing(&self, kind: Kind) -> bool {
+        self.commands.front().is_some_and(|one| one.kind == kind)
+    }
+
+    /// A server of the new kind only (RFC 9051) writes names as they are and answers a search with `ESEARCH`.
+    fn only_new(&self) -> bool {
+        self.can("IMAP4REV2") && !self.can("IMAP4REV1")
+    }
+
+    /// The name of a mailbox as it goes over the line.
+    fn mailbox(&self, name: &str) -> Result<String, Fault> {
+        if name.is_empty() || name.len() > 1000 || name.contains(|c: char| c.is_control()) {
+            return Err(Fault::BadAsk("name"));
+        }
+        Ok(if self.only_new() {
+            quoted(name)
+        } else {
+            quoted(&names::written(name))
+        })
+    }
+
     fn go(&mut self) -> Result<Step, Fault> {
-        let mut news = false;
         while let Some(line) = self.lines.next()? {
-            if let Some(step) = self.line(line, &mut news)? {
+            if let Some(step) = self.line(line)? {
                 return Ok(step);
             }
         }
         if !self.out.is_empty() {
             return Ok(Step::Send);
         }
-        Ok(if news && !self.woken {
-            Step::News
-        } else {
-            Step::More
-        })
+        if self.news && self.doing(Kind::Idle) && !self.woken {
+            self.news = false;
+            return Ok(Step::News);
+        }
+        Ok(Step::More)
     }
 
     /// Puts the command that is first now on its way.
@@ -710,14 +735,14 @@ impl Session {
     }
 
     /// Takes one whole line of the server.
-    fn line(&mut self, line: Line, news: &mut bool) -> Result<Option<Step>, Fault> {
+    fn line(&mut self, line: Line) -> Result<Option<Step>, Fault> {
         let (tag, rest) = line.word_at(0);
         match tag {
             b"+" => {
                 self.go_on()?;
                 Ok(None)
             }
-            b"*" => self.untagged(&line, rest, news),
+            b"*" => self.untagged(&line, rest),
             tag => {
                 let own = format!("a{}", self.number);
                 if self.commands.is_empty() || !tag.eq_ignore_ascii_case(own.as_bytes()) {
@@ -814,12 +839,7 @@ impl Session {
         }
     }
 
-    fn untagged(
-        &mut self,
-        line: &Line,
-        rest: usize,
-        news: &mut bool,
-    ) -> Result<Option<Step>, Fault> {
+    fn untagged(&mut self, line: &Line, rest: usize) -> Result<Option<Step>, Fault> {
         let (first, rest) = line.word_at(rest);
         let first = first.to_ascii_uppercase();
         match first.as_slice() {
@@ -838,11 +858,7 @@ impl Session {
             }
             b"BYE" => {
                 // It says so before it confirms that one has logged out.
-                if !self
-                    .commands
-                    .front()
-                    .is_some_and(|one| one.kind == Kind::Leave)
-                {
+                if !self.doing(Kind::Leave) {
                     return Err(Fault::Closed(refusal(line, rest).text));
                 }
             }
@@ -877,13 +893,45 @@ impl Session {
                     }
                 }
             }
+            b"ESEARCH" => {
+                if let Some(Now {
+                    reply: Reply::Found(found),
+                    after,
+                    ..
+                }) = &mut self.now
+                {
+                    // `(TAG "a5") UID ALL 1:3,7`, without ALL if there is none.
+                    let items = line.items(rest)?;
+                    let mut items = items.iter().skip_while(
+                        |item| !matches!(item, Item::Word(word) if word.eq_ignore_ascii_case(b"ALL")),
+                    );
+                    if items.next().is_some() {
+                        let set = items.next().ok_or(Fault::Unreadable)?.text();
+                        for run in set.split(',') {
+                            let (from, to) = run.split_once(':').unwrap_or((run, run));
+                            let from = number(from.as_bytes()).ok_or(Fault::Unreadable)?;
+                            let to = number(to.as_bytes()).ok_or(Fault::Unreadable)?;
+                            let (from, to) =
+                                (from.min(to).max(after.saturating_add(1)), from.max(to));
+                            if to >= from && to.abs_diff(from) as usize + found.len() > FOUND {
+                                return Err(Fault::TooLarge);
+                            }
+                            found.extend(from..=to);
+                        }
+                    }
+                }
+            }
             b"LIST" => {
+                let new = self.only_new();
                 if let Some(Now {
                     reply: Reply::Boxes(all),
                     ..
                 }) = &mut self.now
                 {
-                    let one = listed(&line.items(rest)?).ok_or(Fault::Unreadable)?;
+                    let one = listed(&line.items(rest)?, new).ok_or(Fault::Unreadable)?;
+                    if all.len() >= BOXES {
+                        return Err(Fault::TooLarge);
+                    }
                     all.push(one);
                 }
             }
@@ -899,11 +947,11 @@ impl Session {
                         {
                             opened.count = count;
                         }
-                        *news |= self.idle;
+                        self.news = true;
                     }
-                    b"EXPUNGE" | b"RECENT" => *news |= self.idle,
+                    b"EXPUNGE" => self.news |= self.doing(Kind::Idle),
                     b"FETCH" => {
-                        *news |= self.idle;
+                        self.news |= self.doing(Kind::Idle);
                         self.fetched(line.items(rest)?)?;
                     }
                     _ => {}
@@ -1011,14 +1059,6 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The name of a mailbox as it goes over the line.
-fn mailbox(name: &str) -> Result<String, Fault> {
-    if name.is_empty() || name.len() > 1000 || name.contains(|c: char| c.is_control()) {
-        return Err(Fault::BadAsk("name"));
-    }
-    Ok(quoted(&names::written(name)))
-}
-
 /// `1:3,7`.
 fn numbers(ids: &[u32]) -> Result<String, Fault> {
     if ids.is_empty() || ids.len() > IDS || ids.contains(&0) {
@@ -1106,7 +1146,7 @@ fn refusal(line: &Line, rest: usize) -> Refusal {
 }
 
 /// `(\HasNoChildren \Sent) "/" "Sent"`.
-fn listed(items: &[Item]) -> Option<Mailbox> {
+fn listed(items: &[Item], new: bool) -> Option<Mailbox> {
     let [Item::List(flags), parted, name, ..] = items else {
         return None;
     };
@@ -1126,7 +1166,11 @@ fn listed(items: &[Item]) -> Option<Mailbox> {
         other => other.text().chars().next(),
     };
     Some(Mailbox {
-        name: names::read(&name.text()),
+        name: if new {
+            name.text()
+        } else {
+            names::read(&name.text())
+        },
         parted,
         opens: !flags
             .iter()

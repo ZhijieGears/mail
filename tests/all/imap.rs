@@ -37,7 +37,10 @@ impl Talk {
         let mut last = Step::More;
         let bytes = text.as_bytes();
         for (at, byte) in bytes.iter().enumerate() {
-            last = self.session.take(&[*byte]).unwrap();
+            let step = self.session.take(&[*byte]).unwrap();
+            if last != Step::News || step != Step::More {
+                last = step; // news may come before the line has ended
+            }
             assert!(at + 1 == bytes.len() || !matches!(last, Step::Done(_) | Step::Refused(_)));
         }
         last
@@ -375,7 +378,6 @@ fn flag_copy_move_delete() {
 fn wait_for_news() {
     let mut talk = Talk::new("IDLE");
     talk.ask(&Ask::Wait, "IDLE");
-    assert_eq!(talk.says("* 4 EXISTS\r\n"), Step::More);
     assert_eq!(talk.says("+ idling\r\n"), Step::More);
     assert_eq!(talk.session.ask(&Ask::Nothing), Err(Fault::Busy));
     assert_eq!(talk.says("* OK still here\r\n"), Step::More);
@@ -383,7 +385,6 @@ fn wait_for_news() {
     talk.session.wake();
     talk.session.wake();
     assert_eq!(talk.session.send(), b"DONE\r\n");
-    assert_eq!(talk.says("* 6 EXISTS\r\n"), Step::More);
     assert_eq!(talk.says("$ OK\r\n"), Step::Done(Reply::Done));
     // Woken before the server waits: DONE goes only then.
     talk.ask(&Ask::Wait, "IDLE");
@@ -395,6 +396,84 @@ fn wait_for_news() {
     let mut talk = Talk::new("");
     assert!(!talk.session.can_wait());
     assert_eq!(talk.session.ask(&Ask::Wait), Err(Fault::Missing("IDLE")));
+}
+
+#[test]
+fn no_news_is_missed() {
+    // A server tells once of a new message, whatever it is just asked.
+    let mut talk = Talk::new("IDLE");
+    // Before it waits.
+    talk.ask(&Ask::Wait, "IDLE");
+    assert_eq!(talk.says("* 5 EXISTS\r\n"), Step::News);
+    talk.session.wake();
+    assert_eq!(talk.says("+ \r\n"), Step::Send);
+    assert_eq!(talk.session.send(), b"DONE\r\n");
+    // After it was told to stop.
+    assert_eq!(talk.says("* 6 EXISTS\r\n$ OK\r\n"), Step::Done(Reply::Done));
+    talk.ask(&Ask::Wait, "IDLE");
+    assert_eq!(talk.says("+ \r\n"), Step::News);
+    assert_eq!(talk.says("* OK still here\r\n"), Step::More);
+    talk.session.wake();
+    assert_eq!(talk.session.send(), b"DONE\r\n");
+    assert_eq!(talk.says("$ OK\r\n"), Step::Done(Reply::Done));
+    // While it is asked something else after the search.
+    talk.ask(&Ask::Find(Find::default()), "UID SEARCH ALL");
+    assert_eq!(
+        talk.says("* SEARCH 1\r\n$ OK\r\n"),
+        Step::Done(Reply::Found(vec![1]))
+    );
+    talk.ask(&Ask::Nothing, "NOOP");
+    assert_eq!(talk.says("* 7 EXISTS\r\n$ OK\r\n"), Step::Done(Reply::Done));
+    talk.ask(&Ask::Wait, "IDLE");
+    assert_eq!(talk.says("+ \r\n"), Step::News);
+    talk.session.wake();
+    let _ = talk.session.send();
+    assert_eq!(talk.says("$ OK\r\n"), Step::Done(Reply::Done));
+    // A search sees what came before it.
+    talk.ask(&Ask::Nothing, "NOOP");
+    assert_eq!(talk.says("* 8 EXISTS\r\n$ OK\r\n"), Step::Done(Reply::Done));
+    talk.ask(&Ask::Find(Find::default()), "UID SEARCH ALL");
+    assert_eq!(
+        talk.says("* SEARCH 1\r\n$ OK\r\n"),
+        Step::Done(Reply::Found(vec![1]))
+    );
+    talk.ask(&Ask::Wait, "IDLE");
+    assert_eq!(talk.says("+ \r\n"), Step::More);
+}
+
+#[test]
+fn a_server_of_the_new_kind_only() {
+    let mut session = Session::new(Limits::default());
+    let _ = session
+        .take(b"* OK [CAPABILITY IMAP4rev2] ready\r\n")
+        .unwrap();
+    let mut talk = Talk { session, number: 0 };
+    talk.ask(&Ask::Create("台北 & a".to_owned()), "CREATE \"台北 & a\"");
+    assert_eq!(talk.says("$ OK\r\n"), Step::Done(Reply::Done));
+    talk.ask(&Ask::Boxes, "LIST \"\" \"*\"");
+    let Step::Done(Reply::Boxes(all)) = talk.says("* LIST () \"/\" \"台北 &- a\"\r\n$ OK\r\n")
+    else {
+        panic!()
+    };
+    assert_eq!(all[0].name, "台北 &- a");
+    let all = Ask::Find(Find {
+        after: 2,
+        ..Find::default()
+    });
+    talk.ask(&all, "UID SEARCH UID 3:*");
+    // RFC 9051, 7.3.4.
+    let step = talk.says("* ESEARCH (TAG \"$\") UID ALL 4:5,9,2:3\r\n$ OK\r\n");
+    assert_eq!(step, Step::Done(Reply::Found(vec![3, 4, 5, 9])));
+    talk.ask(&all, "UID SEARCH UID 3:*");
+    assert_eq!(
+        talk.says("* ESEARCH (TAG \"$\") UID\r\n$ OK\r\n"),
+        Step::Done(Reply::Found(vec![]))
+    );
+    talk.ask(&all, "UID SEARCH UID 3:*");
+    assert_eq!(
+        talk.session.take(b"* ESEARCH UID ALL 1:4294967295\r\n"),
+        Err(Fault::TooLarge)
+    );
 }
 
 #[test]

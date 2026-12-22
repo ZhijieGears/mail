@@ -1,4 +1,8 @@
-//! Mail.
+#![cfg_attr(all(feature = "outlook", feature = "imap"), doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(all(feature = "outlook", feature = "imap")),
+    doc = "Reads e-mail that comes in. The whole page needs all features."
+)]
 
 mod answer;
 mod checked;

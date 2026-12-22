@@ -485,7 +485,7 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
     };
     // A byte order mark is what the text says of itself. That of UTF-32 begins as that of UTF-16 does.
     if (bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]))
-        && bytes.len() % 4 == 0
+        && bytes.len().is_multiple_of(4)
     {
         return take(Set::Utf32(false), false);
     }

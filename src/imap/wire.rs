@@ -176,10 +176,7 @@ impl Line {
         // Lists that are open, the outermost first.
         let mut open: Vec<Vec<Item>> = vec![Vec::new()];
         let mut count = 0;
-        loop {
-            let Some((first, tail)) = rest.split_first() else {
-                break;
-            };
+        while let Some((first, tail)) = rest.split_first() {
             count += 1;
             if count > ITEMS * 2 {
                 return Err(Fault::Unreadable);
