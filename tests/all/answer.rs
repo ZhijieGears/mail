@@ -1,0 +1,280 @@
+use mail::{Answer, By, Is, Sure};
+
+use super::{letter, mail};
+
+fn answer(text: &str) -> Answer {
+    let message = letter("In-Reply-To: <1@example.com>\n", text);
+    let answer = message.answer();
+    let all: String = answer
+        .pieces
+        .iter()
+        .map(|piece| piece.text.as_str())
+        .collect();
+    assert_eq!(all, message.text, "nothing may be lost");
+    assert!(answer.pieces.iter().all(|piece| !piece.text.is_empty()));
+    answer
+}
+
+#[test]
+fn the_line_above_the_quote_in_many_languages() {
+    for line in [
+        "On Tue, Mar 3, 2026 at 10:00 AM Ann Lee <ann@example.com> wrote:",
+        "On Tue, Mar 3, 2026 at 10:00 AM Ann Lee\n<ann@example.com> wrote:",
+        "Am 03.03.26 um 10:00 schrieb Ann Lee:",
+        "Am Di., 3. März 2026 um 10:00 Uhr schrieb Ann Lee <\nann@example.com>:",
+        "Le mar. 3 mars 2026 à 10:00, Ann Lee <ann@example.com> a écrit :",
+        "El mar, 3 mar 2026 a las 10:00, Ann Lee (<ann@example.com>) escribió:",
+        "Il giorno mar 3 mar 2026 alle ore 10:00 Ann Lee <ann@example.com> ha scritto:",
+        "Em ter., 3 de mar. de 2026 às 10:00, Ann Lee <ann@example.com> escreveu:",
+        "Op di 3 mrt 2026 om 10:00 schreef Ann Lee <ann@example.com>:",
+        "Den tis 3 mars 2026 kl 10:00 skrev Ann Lee <ann@example.com>:",
+        "wt., 3 mar 2026 o 10:00 Ann Lee <ann@example.com> napisał(a):",
+        "вт, 3 мар. 2026 г. в 10:00, Ann Lee <ann@example.com>:",
+        "3 Mar 2026 Sal 10:00 tarihinde Ann Lee <ann@example.com> şunu yazdı:",
+        "Vào Th 3, 3 thg 3, 2026 vào lúc 10:00 Ann Lee <ann@example.com> đã viết:",
+        "Ann Lee <ann@example.com> 于2026年3月3日周二 10:00写道：",
+        "在 2026-03-03 10:00:00，\"Ann Lee\" <ann@example.com> 写道：",
+        "Ann Lee <ann@example.com> 於 2026年3月3日 週二 上午10:00寫道：",
+        "2026年3月3日(火) 10:00 Ann Lee <ann@example.com>:",
+        "2026년 3월 3일 (화) 오전 10:00, Ann Lee <ann@example.com>님이 작성:",
+    ] {
+        for quote in ["> Is it done?\n> Ann", "Is it done?\nAnn"] {
+            let found = answer(&format!("Yes, it is.\n\n{line}\n\n{quote}\n"));
+            assert_eq!(found.new_text(), "Yes, it is.", "{line}");
+            assert_eq!(found.quoted(), format!("{line}\n\n{quote}"), "{line}");
+            assert_eq!(found.pieces[1].by, By::Wrote, "{line}");
+            let sure = if quote.starts_with('>') {
+                Sure::High
+            } else {
+                Sure::Medium
+            };
+            assert_eq!(found.sure, sure, "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_header_or_a_line_above_the_quote() {
+    for (above, by) in [
+        (
+            "-----Original Message-----\nFrom: Ann\nSent: Tuesday\nSubject: x",
+            By::Line,
+        ),
+        ("-----Ursprüngliche Nachricht-----\nVon: Ann", By::Line),
+        (
+            "------------------ 原始邮件 ------------------\n发件人: \"Ann\" <ann@example.com>;",
+            By::Line,
+        ),
+        (
+            "---------- Forwarded message ---------\nFrom: Ann <ann@example.com>",
+            By::Line,
+        ),
+        ("Begin forwarded message:\n\nFrom: Ann", By::Line),
+        (
+            "From: Ann Lee <ann@example.com>\nSent: Tuesday, March 3, 2026 10:00\nTo: Bob\nSubject: Order",
+            By::Header,
+        ),
+        (
+            "________________________________\nVon: Ann Lee\nGesendet: Dienstag, 3. März 2026 10:00\nAn: Bob\nBetreff: Order",
+            By::Header,
+        ),
+        (
+            "*From:* Ann\n*Date:* Tuesday\n*To:* Bob\n*Subject:* Order",
+            By::Header,
+        ),
+        (
+            "De : Ann\nEnvoyé : mardi 3 mars 2026 10:00\nÀ : Bob\nObjet : Commande",
+            By::Header,
+        ),
+        (
+            "发件人: Ann Lee\n发送时间: 2026年3月3日 10:00\n收件人: Bob\n主题: 订单",
+            By::Header,
+        ),
+        (
+            "發件者: x\n寄件者: Ann\n寄件日期: 2026年3月3日\n收件者: Bob\n主旨: 訂單",
+            By::Header,
+        ),
+        (
+            "差出人: Ann\n送信日時: 2026年3月3日 10:00\n宛先: Bob\n件名: 注文",
+            By::Header,
+        ),
+        (
+            "보낸 사람: Ann\n보낸 날짜: 2026년 3월 3일\n받는 사람: Bob\n제목: 주문",
+            By::Header,
+        ),
+        (
+            "От: Ann\nОтправлено: 3 марта 2026 г. 10:00\nКому: Bob\nТема: Заказ",
+            By::Header,
+        ),
+    ] {
+        let above = above.trim_start_matches("發件者: x\n");
+        let found = answer(&format!("Yes, it is.\n\n{above}\n\nIs it done?\n"));
+        assert_eq!(found.new_text(), "Yes, it is.", "{above}");
+        assert_eq!(found.quoted(), format!("{above}\n\nIs it done?"), "{above}");
+        assert_eq!(
+            (found.pieces[1].by, found.sure),
+            (by, Sure::High),
+            "{above}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_between_the_lines() {
+    let found =
+        answer("Ann wrote on 3.3.2026:\n> How many?\nFive.\n> When?\n>\n> Ann\nTomorrow.\n");
+    assert_eq!(found.new_text(), "Five.\n\nTomorrow.");
+    assert_eq!(
+        found.quoted(),
+        "Ann wrote on 3.3.2026:\n> How many?\n\n> When?\n>\n> Ann"
+    );
+    assert_eq!(found.sure, Sure::High);
+}
+
+#[test]
+fn signatures() {
+    for (text, new, signature, by) in [
+        (
+            "Done.\n-- \nAnn Lee\nExample Ltd.\n",
+            "Done.",
+            "-- \nAnn Lee\nExample Ltd.",
+            By::Dashes,
+        ),
+        (
+            "Done.\n\nSent from my iPhone\n",
+            "Done.",
+            "Sent from my iPhone",
+            By::Device,
+        ),
+        (
+            "好的\n\n发自我的iPhone\n",
+            "好的",
+            "发自我的iPhone",
+            By::Device,
+        ),
+        (
+            "了解しました。\n\niPhoneから送信\n",
+            "了解しました。",
+            "iPhoneから送信",
+            By::Device,
+        ),
+        (
+            "Erledigt.\n\nVon meinem iPhone gesendet\n",
+            "Erledigt.",
+            "Von meinem iPhone gesendet",
+            By::Device,
+        ),
+        (
+            "Done.\n\nBest regards,\nAnn Lee\n+1 555 0100\n",
+            "Done.",
+            "Best regards,\nAnn Lee\n+1 555 0100",
+            By::Closing,
+        ),
+        (
+            "Erledigt.\n\nMit freundlichen Grüßen\nAnn Lee\n",
+            "Erledigt.",
+            "Mit freundlichen Grüßen\nAnn Lee",
+            By::Closing,
+        ),
+        (
+            "已经收到。\n\n此致\n敬礼\n张三\n",
+            "已经收到。",
+            "此致\n敬礼\n张三",
+            By::Closing,
+        ),
+    ] {
+        let message = letter("", text);
+        let found = message.answer();
+        assert_eq!(
+            (found.new_text().as_str(), found.signature().as_str()),
+            (new, signature),
+            "{text}"
+        );
+        assert_eq!(found.pieces.last().unwrap().by, by, "{text}");
+    }
+    // Above a quote too.
+    let found = answer("Done.\n\nThanks,\nAnn\n\nOn 3 Mar 2026 Bob wrote:\n> x\n");
+    assert_eq!(
+        (found.new_text().as_str(), found.signature().as_str()),
+        ("Done.", "Thanks,\nAnn")
+    );
+    assert_eq!(found.sure, Sure::Medium);
+}
+
+#[test]
+fn what_only_looks_like_it() {
+    for text in [
+        "Thanks\n\nWe have received the 40 boxes. When do the others come?\n",
+        "The customer wrote:\nplease call me\n",
+        "From: Hamburg\nplease collect 3 pallets\n",
+        "--\n",
+        "Subject to change.\n",
+        "On 3 March 2026 we ordered 40 boxes.\nPlease confirm: they are missing.\n",
+        "-----\nTable of prices\n-----\n",
+    ] {
+        let found = letter("", text).answer();
+        assert_eq!(found.pieces.len(), 1, "{text}: {found:?}");
+        assert_eq!(
+            (found.pieces[0].is, found.pieces[0].by, found.sure),
+            (Is::New, By::Rest, Sure::High)
+        );
+    }
+    // It answers, but where the older message begins cannot be seen.
+    assert_eq!(answer("Yes.\nIs it done?\n").sure, Sure::Low);
+    assert!(letter("", "").answer().pieces.is_empty());
+}
+
+fn both(text: &str, html: &str) -> mail::Message {
+    mail(&format!(
+        "From: ann@example.com\nIn-Reply-To: <1@x>\nContent-Type: multipart/alternative; boundary=a\n\n--a\n\
+         Content-Type: text/plain; charset=utf-8\n\n{text}\n--a\nContent-Type: text/html; charset=utf-8\n\n{html}\n--a--\n"
+    ))
+}
+
+#[test]
+fn marks_in_the_html() {
+    // The plain text says nothing of the quote; the HTML does.
+    let message = both(
+        "Yes, it is.\n\nIs it done?\nAnn",
+        "<div>Yes, it is.</div><div class=\"gmail_quote\"><blockquote>Is it done?<br>Ann</blockquote></div>",
+    );
+    let found = message.answer();
+    assert_eq!(
+        (found.new_text().as_str(), found.quoted().as_str()),
+        ("Yes, it is.", "Is it done?\nAnn")
+    );
+    assert_eq!((found.pieces[1].by, found.sure), (By::Html, Sure::High));
+    // With HTML only.
+    for html in [
+        "<div>Yes, it is.</div><div class=\"gmail_quote\">Is it done?</div>",
+        "<p>Yes, it is.</p><div id=\"appendonsend\"></div><div id=\"divRplyFwdMsg\">From: Ann</div><p>Is it done?</p>",
+        "<p>Yes, it is.</p><blockquote type=\"cite\">Is it done?</blockquote>",
+    ] {
+        let message = mail(&format!(
+            "From: ann@example.com\nIn-Reply-To: <1@x>\nContent-Type: text/html; charset=utf-8\n\n{html}\n"
+        ));
+        let found = message.answer();
+        assert_eq!(found.new_text(), "Yes, it is.", "{html}: {found:?}");
+        assert!(found.quoted().ends_with("Is it done?"), "{html}");
+    }
+}
+
+#[test]
+fn codes() {
+    let all = [
+        By::Rest,
+        By::Html,
+        By::Marks,
+        By::Wrote,
+        By::Line,
+        By::Header,
+        By::Dashes,
+        By::Device,
+        By::Closing,
+    ];
+    let codes = [
+        "rest", "html", "marks", "wrote", "line", "header", "dashes", "device", "closing",
+    ];
+    assert_eq!(all.map(By::code), codes);
+    assert!(Sure::Low < Sure::Medium && Sure::Medium < Sure::High);
+}

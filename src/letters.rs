@@ -83,7 +83,27 @@ fn find(label: &str) -> Option<Set> {
             if let Some(page) = PAGES.iter().find(|page| page.0 == number) {
                 return Some(Set::Page(page.0, page.1));
             }
-            return by_number(number.parse().ok()?);
+            if let Ok(number) = number.parse() {
+                return by_number(number);
+            }
+            // Python and Java write them in ways of their own: `big5_tw`, `iso8859_1`, `iso2022_jp`.
+            let bare: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
+            let known = [
+                ("big5", encoding_rs::BIG5),
+                ("eucgb", GB18030),
+                ("eucjp", encoding_rs::EUC_JP),
+                ("euckr", encoding_rs::EUC_KR),
+                ("shiftjis", encoding_rs::SHIFT_JIS),
+                ("sjis", encoding_rs::SHIFT_JIS),
+                ("iso2022jp", ISO_2022_JP),
+                ("gb18030", GB18030),
+                ("gb2312", GB18030),
+                ("gbk", GB18030),
+            ];
+            return known
+                .iter()
+                .find(|one| bare.starts_with(one.0))
+                .map(|one| Set::Web(one.1));
         }
     };
     Some(Set::Web(set))
@@ -134,6 +154,11 @@ fn by_number(page: u32) -> Option<Set> {
         }
     };
     Some(Set::Web(set))
+}
+
+/// Whether a label means a set.
+pub(crate) fn is_known(label: &str) -> bool {
+    find(label).is_some()
 }
 
 /// The label of a Windows code page, for [`read`].

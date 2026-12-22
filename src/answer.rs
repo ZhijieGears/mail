@@ -506,6 +506,13 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
     }
 }
 
+/// A line as [`CLOSING`] has it.
+fn closing(line: &str) -> String {
+    let line = plain(line);
+    line.trim_end_matches([',', '.', '!', '，', '。', '！', ';', ' '])
+        .to_owned()
+}
+
 fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
     // The last such line: a message pasted in may have had its own.
     if let Some(at) = lines.iter().rposition(|line| line.text == "--") {
@@ -527,15 +534,11 @@ fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
     let text = |at: usize| lines.get(at).map_or("", |line| line.text);
     // The closing words, a name, and a few short lines.
     for (back, at) in filled.iter().rev().enumerate().take(14) {
-        let line = plain(text(*at));
-        let line = line.trim_end_matches([',', '.', '!', '，', '。', '！', ';', ' ']);
-        if back == 0 || !CLOSING.contains(&line) {
+        if back == 0 || !CLOSING.contains(&closing(text(*at)).as_str()) {
             continue;
         }
         let after = filled.iter().rev().take(back).rev().map(|at| text(*at));
-        let mut after = after.skip_while(|line| {
-            CLOSING.contains(&plain(line).trim_end_matches(['!', '！', ',', '。']))
-        });
+        let mut after = after.skip_while(|line| CLOSING.contains(&closing(line).as_str()));
         let name = after.next().is_none_or(|name| {
             name.split_whitespace().count() <= 5
                 && name.chars().count() <= 50
@@ -544,7 +547,10 @@ fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
                 && !name.ends_with(['.', '。', '!', '！', ','])
         });
         if name && after.all(|line| line.chars().count() <= 120) {
-            return Some((*at, By::Closing));
+            // It may take two lines.
+            let above = filled.iter().rev().nth(back + 1);
+            let above = above.filter(|above| CLOSING.contains(&closing(text(**above)).as_str()));
+            return Some((*above.unwrap_or(at), By::Closing));
         }
     }
     let at = filled.iter().rev().take(3).rev().find(|at| {

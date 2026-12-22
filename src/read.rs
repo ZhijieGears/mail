@@ -7,6 +7,7 @@ use mail_parser::{
     MessagePart, MessageRef, PartFlags, PartKind,
 };
 
+use crate::checked::uncomment;
 use crate::error::{Error, Trouble};
 use crate::html::{self, From};
 use crate::letters;
@@ -293,7 +294,18 @@ impl Reader<'_> {
                 "date" => {
                     date += 1;
                     if date == 1 {
-                        let parsed = HeaderForm::Date.parse(&clean);
+                        // Comments and space may stand anywhere: `09 (morning) : 55`.
+                        let written = uncomment(&String::from_utf8_lossy(&clean));
+                        let written: Vec<&str> = written.split(':').map(str::trim).collect();
+                        let mut written = written.join(":");
+                        // The seconds may be left out.
+                        if let Some((_, tail)) = written.split_once(':')
+                            && !tail.contains(':')
+                        {
+                            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                            written.insert_str(written.len() - tail.len() + digits, ":00");
+                        }
+                        let parsed = HeaderForm::Date.parse(written.as_bytes());
                         message.date = parsed.value().as_datetime().as_ref().and_then(when);
                         if message.date.is_none() {
                             troubles.push(Trouble::BadDate);

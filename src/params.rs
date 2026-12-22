@@ -167,12 +167,15 @@ fn join(pieces: &[&Raw], hint: Option<&str>) -> (String, bool) {
             bytes.extend_from_slice(value);
             continue;
         }
-        if at == 0 {
-            // `utf-8'en'text`
+        // `utf-8'en'text`, which by the rule only the first piece has.
+        if label.is_none() {
             let mut parts = value.splitn(3, |byte| *byte == b'\'');
             if let (Some(set), Some(_), Some(text)) = (parts.next(), parts.next(), parts.next()) {
-                label = Some(String::from_utf8_lossy(set).into_owned());
-                value = text;
+                let set = String::from_utf8_lossy(set);
+                if at == 0 || letters::is_known(&set) {
+                    label = Some(set.into_owned());
+                    value = text;
+                }
             }
         }
         while let Some((first, tail)) = value.split_first() {

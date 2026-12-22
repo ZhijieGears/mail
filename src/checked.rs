@@ -163,7 +163,7 @@ fn parse(value: &str, server: &str) -> Option<Vec<Check>> {
 }
 
 /// Takes the comments out: `(…)`, which may stand in each other and hold anything.
-fn uncomment(value: &str) -> String {
+pub(crate) fn uncomment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
     for letter in value.chars() {
@@ -177,10 +177,13 @@ fn uncomment(value: &str) -> String {
             depth += 1;
         } else if letter == ')' && !quoted && depth > 0 {
             depth -= 1;
-            out.push(' ');
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
             continue;
         }
-        if depth == 0 {
+        // Many spaces are one.
+        if depth == 0 && !(letter == ' ' && !quoted && out.ends_with(' ')) {
             out.push(letter);
         }
     }
@@ -202,6 +205,8 @@ fn split(value: &str) -> Vec<String> {
 
 /// `dkim=pass reason="good" header.d=example.com`.
 fn check(part: &str) -> Option<Check> {
+    // Space may stand around the signs that join a name.
+    let part = part.replace(" / ", "/").replace(" . ", ".");
     let mut quoted = false;
     let words = part.split(|letter: char| {
         quoted ^= letter == '"';

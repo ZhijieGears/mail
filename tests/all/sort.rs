@@ -1,0 +1,187 @@
+use mail::{At, Kind, Letters, Mark};
+
+use super::letter;
+
+#[test]
+fn subjects() {
+    for (subject, text, answer, forward) in [
+        ("Order 5", "Order 5", false, false),
+        ("Re: Order 5", "Order 5", true, false),
+        ("RE: AW: Re[2]: Order 5", "Order 5", true, false),
+        ("Fwd: Re: Order 5", "Order 5", true, true),
+        ("WG: Order", "Order", false, true),
+        ("回复：订单", "订单", true, false),
+        ("答复: 转发: 订单", "订单", true, true),
+        ("轉寄: 訂單", "訂單", false, true),
+        ("SV: Beställning", "Beställning", true, false),
+        ("Odp: Zamówienie", "Zamówienie", true, false),
+        ("Ynt: Sipariş", "Sipariş", true, false),
+        ("Note: Re: x", "Note: Re: x", false, false),
+        ("Re:", "", true, false),
+        ("", "", false, false),
+    ] {
+        let topic = letter(&format!("Subject: {subject}\n"), "x").topic();
+        assert_eq!(
+            (topic.text.as_str(), topic.answer, topic.forward),
+            (text, answer, forward),
+            "{subject}"
+        );
+    }
+}
+
+#[test]
+fn conversations() {
+    let message = letter(
+        "In-Reply-To: <3@x>\nReferences: <1@x> <2@x> <3@x>\nThread-Index: AQHZ0123456789abcdefghijklmnopqrstuvwxyz\n",
+        "x",
+    );
+    let found = message.conversation();
+    assert_eq!(found.ids, ["3@x", "2@x", "1@x"]);
+    // Python: base64.b64decode(...)[:22].hex()
+    assert_eq!(
+        found.outlook.as_deref(),
+        Some("0101d9d35db7e39ebbf3d69b71d79f8218a39259a7a2")
+    );
+    let none = letter("", "x").conversation();
+    assert!(none.ids.is_empty() && none.outlook.is_none());
+}
+
+#[test]
+fn marks() {
+    let ticket = Mark::new("[#{}]", Letters::Digits).unwrap();
+    let order = Mark::new("orders+{}@example.com", Letters::Word).unwrap();
+    let id = Mark::new("order.{}@example.com", Letters::Digits).unwrap();
+    let message = letter(
+        "To: Orders <ORDERS+A-17@Example.com>\nDelivered-To: orders+a_18@example.com\nIn-Reply-To: <order.55@example.com>\n\
+         Subject: Re: [#1234] Order\n",
+        "x\n> [#1234] [#77] [#] [#x] [# 5]\n",
+    );
+    let found = message.marks(&[ticket, order, id]);
+    let found: Vec<_> = found
+        .iter()
+        .map(|one| (one.value.as_str(), one.at))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("A-17", At::Address),
+            ("a_18", At::Address),
+            ("55", At::Id),
+            ("1234", At::Subject),
+            ("1234", At::Text),
+            ("77", At::Text)
+        ]
+    );
+    for bad in ["", "{}", "no value", "{}-{}"] {
+        assert_eq!(Mark::new(bad, Letters::Digits), None, "{bad}");
+    }
+    // Nothing before it: it must begin there. Something of its own sort behind it: the value ends before that.
+    let bare = Mark::new("{}-DE", Letters::Digits).unwrap();
+    let found = letter("Subject: x123-DE 4567-de\n", "").marks(&[bare]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|one| one.value.as_str())
+            .collect::<Vec<_>>(),
+        ["123", "4567"]
+    );
+    let word = Mark::new("T-{}-end", Letters::Word).unwrap();
+    assert_eq!(
+        letter("Subject: T-a-b-end\n", "").marks(&[word])[0].value,
+        "a-b"
+    );
+}
+
+#[test]
+fn who_wrote_it() {
+    for (head, is, answer) in [
+        ("Subject: Order\n", Kind::Person, true),
+        ("Subject: Order\nAuto-Submitted: no\n", Kind::Person, true),
+        (
+            "Subject: Order\nX-Auto-Response-Suppress: All\n",
+            Kind::Person,
+            false,
+        ),
+        // RFC 3834, section 5.
+        (
+            "Subject: Order\nAuto-Submitted: auto-replied\n",
+            Kind::Away,
+            false,
+        ),
+        (
+            "Subject: Order\nAuto-Submitted: auto-generated (cron)\n",
+            Kind::Program,
+            false,
+        ),
+        ("Subject: Automatische Antwort: Order\n", Kind::Away, false),
+        ("Subject: 自动回复: 订单\n", Kind::Away, false),
+        ("Subject: Out of Office Re: Order\n", Kind::Away, false),
+        ("Subject: x\nX-Autoreply: yes\n", Kind::Away, false),
+        ("Subject: x\nPrecedence: auto_reply\n", Kind::Away, false),
+        ("Subject: x\nPrecedence: bulk\n", Kind::Bulk, false),
+        (
+            "Subject: x\nList-Unsubscribe: <https://example.com/u>\n",
+            Kind::Bulk,
+            false,
+        ),
+        (
+            "Subject: x\nList-Id: Friends <friends.example.com>\nList-Unsubscribe: <mailto:x@example.com>\n",
+            Kind::List,
+            false,
+        ),
+        ("Subject: x\nReturn-Path: <>\n", Kind::Program, false),
+        (
+            "Subject: x\nReturn-Path: <ann@example.com>\n",
+            Kind::Person,
+            true,
+        ),
+        (
+            "Subject: Undelivered Mail Returned to Sender\nReturn-Path: <>\n",
+            Kind::Failure,
+            false,
+        ),
+        // A person may write such a subject.
+        ("Subject: Undeliverable parcel\n", Kind::Person, true),
+    ] {
+        let writer = letter(head, "x").writer();
+        assert_eq!(
+            (writer.is, writer.may_be_answered()),
+            (is, answer),
+            "{head} {writer:?}"
+        );
+        assert_eq!(writer.signs.is_empty(), answer, "{head}");
+    }
+    for from in [
+        "no-reply@example.com",
+        "noreply.orders@example.com",
+        "do_not_reply@example.com",
+    ] {
+        let writer = super::mail(&format!("From: {from}\n\nx")).writer();
+        assert_eq!(
+            (writer.is, writer.signs),
+            (Kind::Program, vec!["sender"]),
+            "{from}"
+        );
+    }
+    let kinds = [
+        Kind::Person,
+        Kind::Away,
+        Kind::Failure,
+        Kind::Receipt,
+        Kind::Complaint,
+        Kind::List,
+        Kind::Bulk,
+        Kind::Program,
+    ];
+    let codes = [
+        "person",
+        "away",
+        "failure",
+        "receipt",
+        "complaint",
+        "list",
+        "bulk",
+        "program",
+    ];
+    assert_eq!(kinds.map(Kind::code), codes);
+}

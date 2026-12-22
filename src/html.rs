@@ -158,7 +158,7 @@ struct Given {
     all: Vec<(&'static str, String)>,
 }
 
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     "style",
     "class",
     "id",
@@ -173,6 +173,7 @@ const KEPT: [&str; 14] = [
     "type",
     "start",
     "poster",
+    "data",
 ];
 
 impl Given {
@@ -680,8 +681,9 @@ impl Maker {
         };
         let tiny = small("width") || small("height");
         let mut found: Vec<(String, bool)> = Vec::new();
-        if name == b"img" || name == b"input" {
-            if let Some(source) = given.get("src") {
+        // `image` is the picture of SVG, and an old name of `img`.
+        if matches!(name, b"img" | b"input" | b"image") {
+            if let Some(source) = given.get("src").or_else(|| given.get("href")) {
                 found.push((source.to_owned(), tiny));
             }
             if let Some(set) = given.get("srcset") {
@@ -713,6 +715,7 @@ impl Maker {
             b"iframe" | b"frame" | b"script" | b"embed" | b"audio" | b"video" | b"source"
             | b"track" => [given.get("src"), given.get("poster")],
             b"link" => [given.get("href"), None],
+            b"object" => [given.get("data"), None],
             _ => [None, None],
         };
         self.load(other.into_iter().flatten().map(str::to_owned).collect());
