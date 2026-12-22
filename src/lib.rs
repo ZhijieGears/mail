@@ -1,0 +1,23 @@
+//! Mail.
+
+mod answer;
+mod checked;
+mod error;
+mod html;
+mod letters;
+mod message;
+mod name;
+mod pages;
+mod read;
+mod report;
+mod sort;
+mod words;
+
+pub use answer::{Answer, By, Is, Piece, Sure};
+pub use checked::{Check, Checked, Sender};
+pub use error::{Error, Problem, Trouble};
+pub use html::{From, Link, Page, Picture, page};
+pub use message::{Address, Attachment, Field, Message, Place};
+pub use read::{Limits, read};
+pub use report::{About, Doing, Recipient, Report};
+pub use sort::{At, Conversation, Found, Kind, Letters, Mark, Topic, Writer};

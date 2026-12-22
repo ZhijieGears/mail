@@ -1,0 +1,43 @@
+[package]
+name = "mail"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Reads e-mail that comes in: letters, attachments, the new part of an answer, what it belongs to, who wrote it, and fetches it by IMAP"
+repository = "https://github.com/ZhijieGears/mail"
+publish = false
+
+[features]
+# Outlook's own formats: .msg files, and winmail.dat within a message.
+outlook = ["dep:cfb"]
+# Fetching from a mailbox: IMAP as bytes in, bytes out.
+imap = ["dep:base64"]
+
+[dependencies]
+base64 = { version = "0.23", optional = true }
+cfb = { version = "0.17", optional = true }
+chardetng = "1.0"
+encoding_rs = "0.8.44"
+html5gum = { version = "0.9.2", default-features = false }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+mail-parser = { version = "1.0.6", features = ["full_encoding"] }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+expect_used = "warn"
+panic = "warn"
+unwrap_used = "warn"
+indexing_slicing = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+debug = "line-tables-only"
