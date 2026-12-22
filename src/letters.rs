@@ -51,8 +51,13 @@ fn find(label: &str) -> Option<Set> {
         "gb18030-2022" | "gb18030-2000" | "gb18030-2005" | "gb-18030" | "gb_18030" | "gb-2312"
         | "euc-cn" | "euccn" | "gb2312-80" | "windows-936-2000" => GB18030,
         "ms932" | "windows-932" | "x-ms-cp932" => encoding_rs::SHIFT_JIS,
-        "windows-51932" | "x-windows-iso2022jp" | "windows-50220" | "iso-2022-jp-ms"
-        | "iso-2022-jp-1" | "iso-2022-jp-2" | "iso-2022-jp-3" => {
+        "windows-51932"
+        | "x-windows-iso2022jp"
+        | "windows-50220"
+        | "iso-2022-jp-ms"
+        | "iso-2022-jp-1"
+        | "iso-2022-jp-2"
+        | "iso-2022-jp-3" => {
             if lower.contains("51932") {
                 encoding_rs::EUC_JP
             } else {
@@ -594,7 +599,11 @@ fn word(raw: &[u8]) -> Word {
         return Word::Endless;
     };
     let data = data.get(..length).unwrap_or_default();
-    let bytes = if base64 { sixty_four(data) } else { quoted(data) };
+    let bytes = if base64 {
+        sixty_four(data)
+    } else {
+        quoted(data)
+    };
     Word::Is {
         label,
         bytes,
@@ -716,7 +725,8 @@ pub(crate) fn of_html(bytes: &[u8]) -> Option<String> {
             let value = tag.get(at + 7..).unwrap_or_default().trim_start();
             let value = value.strip_prefix('=').unwrap_or_default();
             let value = value.trim_start().trim_start_matches(['"', '\'']);
-            let end = value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '/'));
+            let end =
+                value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '/'));
             let value = value.get(..end.unwrap_or(value.len())).unwrap_or_default();
             if !value.is_empty() {
                 return Some(value.to_owned());

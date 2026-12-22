@@ -187,7 +187,8 @@ fn split(text: &str, page: Option<&Page>, answers: bool) -> Answer {
 
 /// Only letters and digits, to find a place of one text in another that was made from the same.
 fn bare(text: &str) -> impl DoubleEndedIterator<Item = (usize, char)> {
-    text.char_indices().filter(|(_, letter)| letter.is_alphanumeric())
+    text.char_indices()
+        .filter(|(_, letter)| letter.is_alphanumeric())
 }
 
 /// Takes over the marks of the HTML. Whether some piece of the text is quoted by them.
@@ -211,7 +212,10 @@ fn html_marks(text: &str, lines: &[Line<'_>], page: &Page, kinds: &mut [(Is, By)
                 break;
             }
             // A line that begins before the mark is still new, unless there is nothing in it.
-            let begins = line.from >= from || text.get(line.from..from).is_some_and(|head| head.trim().is_empty());
+            let begins = line.from >= from
+                || text
+                    .get(line.from..from)
+                    .is_some_and(|head| head.trim().is_empty());
             if begins && kind.0 == Is::New {
                 *kind = (is, By::Html);
                 found |= is == Is::Quoted && !line.text.is_empty();
@@ -259,7 +263,9 @@ fn walk(text: &str, head: &str) -> Option<usize> {
     }
     // Points and signs behind the last letter belong to it, up to the next letter or the end of the line.
     let tail = text.get(end..)?;
-    let stop = tail.find(|c: char| c == '\n' || c.is_alphanumeric()).unwrap_or(tail.len());
+    let stop = tail
+        .find(|c: char| c == '\n' || c.is_alphanumeric())
+        .unwrap_or(tail.len());
     let stop = tail.get(..stop).unwrap_or_default().trim_end().len();
     Some(if end == 0 { 0 } else { end + stop })
 }
@@ -276,7 +282,9 @@ fn quotes(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure, by_html: 
             put(kinds, here, by);
             continue;
         }
-        if line.text.is_empty() || by_html && kinds.get(here).is_some_and(|kind| kind.0 == Is::Quoted) {
+        if line.text.is_empty()
+            || by_html && kinds.get(here).is_some_and(|kind| kind.0 == Is::Quoted)
+        {
             continue;
         }
         if line.text.starts_with('>') {
@@ -315,10 +323,17 @@ fn quotes(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure, by_html: 
         && by == By::Header
     {
         // The line that Outlook draws above.
-        let first = kinds.iter().position(|kind| kind.1 == By::Header).unwrap_or(0);
+        let first = kinds
+            .iter()
+            .position(|kind| kind.1 == By::Header)
+            .unwrap_or(0);
         for back in (first.saturating_sub(2)..first).rev() {
             let drawn = lines.get(back).is_some_and(|line| {
-                line.text.len() >= 5 && line.text.chars().all(|letter| matches!(letter, '_' | '-' | '='))
+                line.text.len() >= 5
+                    && line
+                        .text
+                        .chars()
+                        .all(|letter| matches!(letter, '_' | '-' | '='))
             });
             if drawn {
                 for one in back..first {
@@ -350,9 +365,15 @@ fn parted(lines: &[Line<'_>], at: usize) -> Option<usize> {
     }
     if first.starts_with("--") {
         for count in 1..=2 {
-            let whole: Vec<&str> = lines.get(at..at + count)?.iter().map(|line| line.text).collect();
+            let whole: Vec<&str> = lines
+                .get(at..at + count)?
+                .iter()
+                .map(|line| line.text)
+                .collect();
             let whole = whole.join(" ");
-            let inside = whole.trim_matches(|c: char| c == '-' || c.is_whitespace()).to_lowercase();
+            let inside = whole
+                .trim_matches(|c: char| c == '-' || c.is_whitespace())
+                .to_lowercase();
             if whole.ends_with("--") && PARTED.iter().any(|words| inside.starts_with(words)) {
                 return Some(count);
             }
@@ -372,9 +393,9 @@ fn label(line: &str) -> Option<Label> {
     let name = name.trim().to_lowercase();
     // "主 题" is written with space between.
     let close: String = name.chars().filter(|c| !c.is_whitespace()).collect();
-    let found = LABELS
-        .iter()
-        .find(|one| one.1.contains(&name.as_str()) || !close.is_ascii() && one.1.contains(&close.as_str()));
+    let found = LABELS.iter().find(|one| {
+        one.1.contains(&name.as_str()) || !close.is_ascii() && one.1.contains(&close.as_str())
+    });
     found.map(|one| one.0)
 }
 
@@ -388,7 +409,12 @@ fn header(lines: &[Line<'_>], at: usize) -> bool {
     }
     let mut seen = vec![first];
     let mut others = 0;
-    for line in lines.iter().skip(at + 1).filter(|line| !line.text.is_empty()).take(8) {
+    for line in lines
+        .iter()
+        .skip(at + 1)
+        .filter(|line| !line.text.is_empty())
+        .take(8)
+    {
         match label(line.text) {
             Some(label) if !seen.contains(&label) => seen.push(label),
             Some(_) => {}
@@ -399,7 +425,9 @@ fn header(lines: &[Line<'_>], at: usize) -> bool {
             break;
         }
     }
-    seen.contains(&Label::From) && seen.len() >= 3 && (seen.contains(&Label::Sent) || seen.contains(&Label::Subject))
+    seen.contains(&Label::From)
+        && seen.len() >= 3
+        && (seen.contains(&Label::Sent) || seen.contains(&Label::Subject))
 }
 
 /// "On 5 March 2026 Ann wrote:", also over several lines, seen from the first. How many lines it is.
@@ -409,7 +437,11 @@ fn wrote(lines: &[Line<'_>], at: usize) -> Option<usize> {
         let lower = plain(text);
         LEADS.iter().any(|lead| lower.starts_with(lead))
     };
-    let most = if leads(first) || first.contains(|c: char| c.is_ascii_digit()) { 4 } else { 1 };
+    let most = if leads(first) || first.contains(|c: char| c.is_ascii_digit()) {
+        4
+    } else {
+        1
+    };
     let mut whole = String::new();
     for count in 1..=most {
         let line = lines.get(at + count - 1)?.text;
@@ -424,7 +456,10 @@ fn wrote(lines: &[Line<'_>], at: usize) -> Option<usize> {
             whole.push(' ');
         }
         whole.push_str(line);
-        if line.trim_end_matches(['*', '_', ' ']).ends_with([':', '：']) {
+        if line
+            .trim_end_matches(['*', '_', ' '])
+            .ends_with([':', '：'])
+        {
             return attributes(&whole).then_some(count);
         }
     }
@@ -474,7 +509,11 @@ fn signatures(lines: &[Line<'_>], kinds: &mut [(Is, By)], sure: &mut Sure) {
 fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
     // The last such line: a message pasted in may have had its own.
     if let Some(at) = lines.iter().rposition(|line| line.text == "--") {
-        let after = lines.iter().skip(at + 1).filter(|line| !line.text.is_empty()).count();
+        let after = lines
+            .iter()
+            .skip(at + 1)
+            .filter(|line| !line.text.is_empty())
+            .count();
         if (1..=30).contains(&after) {
             return Some((at, By::Dashes));
         }
@@ -494,11 +533,14 @@ fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
             continue;
         }
         let after = filled.iter().rev().take(back).rev().map(|at| text(*at));
-        let mut after = after.skip_while(|line| CLOSING.contains(&plain(line).trim_end_matches(['!', '！', ',', '。'])));
+        let mut after = after.skip_while(|line| {
+            CLOSING.contains(&plain(line).trim_end_matches(['!', '！', ',', '。']))
+        });
         let name = after.next().is_none_or(|name| {
             name.split_whitespace().count() <= 5
                 && name.chars().count() <= 50
-                && !name.contains(|c: char| c.is_ascii_digit() || matches!(c, '?' | '？' | ':' | '：'))
+                && !name
+                    .contains(|c: char| c.is_ascii_digit() || matches!(c, '?' | '？' | ':' | '：'))
                 && !name.ends_with(['.', '。', '!', '！', ','])
         });
         if name && after.all(|line| line.chars().count() <= 120) {
@@ -508,7 +550,8 @@ fn signature(lines: &[Line<'_>], last: bool) -> Option<(usize, By)> {
     let at = filled.iter().rev().take(3).rev().find(|at| {
         let line = plain(text(**at));
         line.chars().count() <= 80
-            && (DEVICE.iter().any(|words| line.starts_with(words)) || DEVICE_END.iter().any(|words| line.ends_with(words)))
+            && (DEVICE.iter().any(|words| line.starts_with(words))
+                || DEVICE_END.iter().any(|words| line.ends_with(words)))
     });
     at.map(|at| (*at, By::Device))
 }

@@ -69,7 +69,10 @@ impl Recipient {
         self.doing == Doing::Failed
             && self.status.as_deref().is_some_and(|status| {
                 // 5.1: the address. 5.2.1: it takes none any more.
-                matches!(status, "5.1.1" | "5.1.2" | "5.1.3" | "5.1.6" | "5.1.10" | "5.2.1" | "5.4.4")
+                matches!(
+                    status,
+                    "5.1.1" | "5.1.2" | "5.1.3" | "5.1.6" | "5.1.10" | "5.2.1" | "5.4.4"
+                )
             })
     }
 }
@@ -110,7 +113,10 @@ impl Message {
                 formal: true,
             });
         }
-        let opened = ["message/disposition-notification", "message/global-disposition-notification"];
+        let opened = [
+            "message/disposition-notification",
+            "message/global-disposition-notification",
+        ];
         if let Some(part) = of(&opened) {
             let block = blocks(&part.bytes).into_iter().next()?;
             if let Some(id) = block.get("original-message-id") {
@@ -118,7 +124,12 @@ impl Message {
             }
             let doing = block.get("disposition").unwrap_or_default();
             let doing = doing.rsplit(';').next().unwrap_or_default();
-            let doing = doing.split('/').next().unwrap_or_default().trim().to_ascii_lowercase();
+            let doing = doing
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
             let by = block.get("final-recipient").unwrap_or_default();
             return Some(Report::Opened {
                 by: untyped(&by),
@@ -129,8 +140,14 @@ impl Message {
         if let Some(part) = of(&["message/feedback-report"]) {
             let block = blocks(&part.bytes).into_iter().next()?;
             return Some(Report::Complaint {
-                kind: block.get("feedback-type").unwrap_or_default().to_ascii_lowercase(),
-                to: block.all("original-rcpt-to").map(|to| bare_id(&to)).collect(),
+                kind: block
+                    .get("feedback-type")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+                to: block
+                    .all("original-rcpt-to")
+                    .map(|to| bare_id(&to))
+                    .collect(),
                 about,
             });
         }
@@ -163,20 +180,33 @@ impl Message {
 
     /// Servers that write a letter for people only: Exim, qmail and others.
     fn informal(&self, mut about: About) -> Option<Report> {
-        let from = self.from.first().map(|one| one.email.to_lowercase()).unwrap_or_default();
+        let from = self
+            .from
+            .first()
+            .map(|one| one.email.to_lowercase())
+            .unwrap_or_default();
         let user = from.split('@').next().unwrap_or_default();
-        let post = matches!(user, "mailer-daemon" | "postmaster" | "mail-daemon" | "mailerdaemon");
-        let nobody = self.field("Return-Path").is_some_and(|path| path.trim() == "<>");
+        let post = matches!(
+            user,
+            "mailer-daemon" | "postmaster" | "mail-daemon" | "mailerdaemon"
+        );
+        let nobody = self
+            .field("Return-Path")
+            .is_some_and(|path| path.trim() == "<>");
         let named = self.field("X-Failed-Recipients");
         let subject = self.subject.to_lowercase();
-        let says = crate::words::FAILED.iter().any(|words| subject.starts_with(words));
+        let says = crate::words::FAILED
+            .iter()
+            .any(|words| subject.starts_with(words));
         if named.is_none() && !(says && (post || nobody)) {
             return None;
         }
         let mut recipients = Vec::new();
         let mut add = |email: &str, said: &str| {
             let email = email.trim_matches(['<', '>', ':', ',', ';', '"', '\'', '(', ')', '.']);
-            let known = recipients.iter().any(|one: &Recipient| one.email.eq_ignore_ascii_case(email));
+            let known = recipients
+                .iter()
+                .any(|one: &Recipient| one.email.eq_ignore_ascii_case(email));
             if known || email.len() > 320 || recipients.len() >= 1000 {
                 return;
             }
@@ -184,7 +214,10 @@ impl Message {
             recipients.push(Recipient {
                 email: email.to_owned(),
                 first: None,
-                doing: if status.as_deref().is_some_and(|status| status.starts_with('4')) {
+                doing: if status
+                    .as_deref()
+                    .is_some_and(|status| status.starts_with('4'))
+                {
                     Doing::Delayed
                 } else {
                     Doing::Failed
@@ -198,7 +231,12 @@ impl Message {
         let below = |at: usize| -> String {
             let said = lines.iter().skip(at + 1).skip_while(|line| line.is_empty());
             let said = said.take_while(|line| !line.is_empty()).take(6).copied();
-            let said: String = said.collect::<Vec<_>>().join(" ").chars().take(1000).collect();
+            let said: String = said
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(1000)
+                .collect();
             said
         };
         if let Some(named) = named {
@@ -221,9 +259,11 @@ impl Message {
         }
         if about.id.is_none() {
             // qmail and Exim copy the message below: its header is text here.
-            let copied = lines
-                .iter()
-                .find_map(|line| line.get(..11).filter(|head| head.eq_ignore_ascii_case("message-id:")).and(line.get(11..)));
+            let copied = lines.iter().find_map(|line| {
+                line.get(..11)
+                    .filter(|head| head.eq_ignore_ascii_case("message-id:"))
+                    .and(line.get(11..))
+            });
             about.id = copied.map(bare_id).filter(|id| id.contains('@'));
         }
         Some(Report::Delivery {
@@ -239,11 +279,17 @@ struct Block(Vec<(String, String)>);
 
 impl Block {
     fn get(&self, name: &str) -> Option<String> {
-        self.0.iter().find(|one| one.0 == name).map(|one| one.1.clone())
+        self.0
+            .iter()
+            .find(|one| one.0 == name)
+            .map(|one| one.1.clone())
     }
 
     fn all(&self, name: &str) -> impl Iterator<Item = String> {
-        self.0.iter().filter(move |one| one.0 == name).map(|one| one.1.clone())
+        self.0
+            .iter()
+            .filter(move |one| one.0 == name)
+            .map(|one| one.1.clone())
     }
 }
 
@@ -291,7 +337,12 @@ fn recipient(block: &Block) -> Option<Recipient> {
     let email = last.or_else(|| first.clone())?;
     let status = block.get("status").and_then(|status| status_in(&status));
     let said = block.get("diagnostic-code");
-    let said = said.map(|said| said.split_once(';').map_or(said.as_str(), |two| two.1).trim().to_owned());
+    let said = said.map(|said| {
+        said.split_once(';')
+            .map_or(said.as_str(), |two| two.1)
+            .trim()
+            .to_owned()
+    });
     let action = block.get("action").unwrap_or_default().to_ascii_lowercase();
     let doing = match action.split([' ', '(', ';']).next().unwrap_or_default() {
         "delayed" => Doing::Delayed,
@@ -325,14 +376,15 @@ fn recipient(block: &Block) -> Option<Recipient> {
 
 /// The first code such as `5.1.1` in a text.
 fn status_in(text: &str) -> Option<String> {
-    text.split(|c: char| !c.is_ascii_digit() && c != '.').find_map(|word| {
-        let word = word.trim_matches('.');
-        let mut parts = word.split('.');
-        let class = parts.next()?;
-        let numbers = [parts.next()?, parts.next()?];
-        let good = matches!(class, "2" | "4" | "5")
-            && parts.next().is_none()
-            && numbers.iter().all(|one| (1..=3).contains(&one.len()));
-        good.then(|| word.to_owned())
-    })
+    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find_map(|word| {
+            let word = word.trim_matches('.');
+            let mut parts = word.split('.');
+            let class = parts.next()?;
+            let numbers = [parts.next()?, parts.next()?];
+            let good = matches!(class, "2" | "4" | "5")
+                && parts.next().is_none()
+                && numbers.iter().all(|one| (1..=3).contains(&one.len()));
+            good.then(|| word.to_owned())
+        })
 }

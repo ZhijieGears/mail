@@ -41,7 +41,10 @@ pub struct Check {
 impl Check {
     /// What it looked at under this name.
     pub fn about(&self, name: &str) -> Option<&str> {
-        self.about.iter().find(|one| one.0 == name).map(|one| one.1.as_str())
+        self.about
+            .iter()
+            .find(|one| one.0 == name)
+            .map(|one| one.1.as_str())
     }
 }
 
@@ -55,7 +58,9 @@ impl Message {
         let mut found = Checked::default();
         let mut first = true;
         for value in self.all_fields("Authentication-Results") {
-            let Some(checks) = parse(value, server) else { continue };
+            let Some(checks) = parse(value, server) else {
+                continue;
+            };
             if first {
                 found.checks = checks;
                 first = false;
@@ -78,12 +83,21 @@ impl Message {
             return Sender::Unsaid;
         }
         let same = |check: &Check, names: &[&str]| {
-            names.iter().filter_map(|name| check.about(name)).any(|value| {
-                let value = value.rsplit('@').next().unwrap_or_default();
-                let value = value.trim_matches(['"', '<', '>', '.']).to_ascii_lowercase();
-                // One above it may speak for it, but never one of a single word: nobody owns `com`.
-                value == domain || value.contains('.') && domain.strip_suffix(&value).is_some_and(|head| head.ends_with('.'))
-            })
+            names
+                .iter()
+                .filter_map(|name| check.about(name))
+                .any(|value| {
+                    let value = value.rsplit('@').next().unwrap_or_default();
+                    let value = value
+                        .trim_matches(['"', '<', '>', '.'])
+                        .to_ascii_lowercase();
+                    // One above it may speak for it, but never one of a single word: nobody owns `com`.
+                    value == domain
+                        || value.contains('.')
+                            && domain
+                                .strip_suffix(&value)
+                                .is_some_and(|head| head.ends_with('.'))
+                })
         };
         let of = |method: &'static str| checks.iter().filter(move |check| check.method == method);
         let mut dmarc = of("dmarc").peekable();
@@ -94,7 +108,10 @@ impl Message {
                 // Without a name it is about the only one there is.
                 let about = check.about("header.from").is_none_or(|value| {
                     let value = value.rsplit('@').next().unwrap_or_default();
-                    value.trim_matches(['"', '<', '>', '.']).eq_ignore_ascii_case(&domain) || same(check, &["header.from"])
+                    value
+                        .trim_matches(['"', '<', '>', '.'])
+                        .eq_ignore_ascii_case(&domain)
+                        || same(check, &["header.from"])
                 });
                 good &= check.result == "pass" && about;
                 bad |= check.result == "fail";
@@ -107,8 +124,11 @@ impl Message {
             }
             // `none`: the domain asks for nothing. Then what follows says it as well.
         }
-        let signed = of("dkim").any(|check| check.result == "pass" && same(check, &["header.d", "header.i"]));
-        let sent = of("spf").any(|check| check.result == "pass" && same(check, &["smtp.mailfrom", "envelope-from"]));
+        let signed = of("dkim")
+            .any(|check| check.result == "pass" && same(check, &["header.d", "header.i"]));
+        let sent = of("spf").any(|check| {
+            check.result == "pass" && same(check, &["smtp.mailfrom", "envelope-from"])
+        });
         if signed || sent {
             Sender::True(domain)
         } else {
@@ -128,7 +148,11 @@ fn parse(value: &str, server: &str) -> Option<Vec<Check>> {
         checks.push(check(&first)?);
     } else {
         // Behind the name may stand a version.
-        let name = first.split_whitespace().next().unwrap_or_default().trim_matches('"');
+        let name = first
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_matches('"');
         let server = server.trim().trim_end_matches('.');
         if !name.trim_end_matches('.').eq_ignore_ascii_case(server) {
             return None;
@@ -170,7 +194,10 @@ fn split(value: &str) -> Vec<String> {
         quoted ^= letter == '"';
         letter == ';' && !quoted
     });
-    parts.map(|part| part.trim().to_owned()).filter(|part| !part.is_empty()).collect()
+    parts
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 /// `dkim=pass reason="good" header.d=example.com`.
@@ -196,7 +223,10 @@ fn check(part: &str) -> Option<Check> {
                 last.1.push_str(value.trim_matches('"'));
                 open = value.is_empty();
             } else {
-                pairs.push((name.to_ascii_lowercase(), value.trim_matches('"').to_owned()));
+                pairs.push((
+                    name.to_ascii_lowercase(),
+                    value.trim_matches('"').to_owned(),
+                ));
                 open = value.is_empty();
             }
         } else {

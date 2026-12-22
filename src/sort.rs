@@ -81,7 +81,8 @@ impl Mark {
 
     fn may(&self, byte: u8) -> bool {
         byte.is_ascii_digit()
-            || self.value == Letters::Word && (byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_'))
+            || self.value == Letters::Word
+                && (byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_'))
     }
 
     /// Every value in `text`. Large and small letters are the same around it; the value is at most 100 letters long and
@@ -97,7 +98,9 @@ impl Mark {
         let mut at = 0;
         while at < bytes.len() {
             let from = at + self.before.len();
-            let free = !self.before.is_empty() || at == 0 || !bytes.get(at - 1).is_some_and(|byte| self.may(*byte));
+            let free = !self.before.is_empty()
+                || at == 0
+                || !bytes.get(at - 1).is_some_and(|byte| self.may(*byte));
             if !free || !same(at, &self.before) {
                 at += 1;
                 continue;
@@ -196,7 +199,9 @@ impl Message {
         while let Some(at) = rest.find([':', '：']) {
             let head = rest.get(..at).unwrap_or_default().trim();
             // "Re[2]:", "Re (3):", "RE^2:".
-            let word = head.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '[' | ']' | '(' | ')' | '^' | ' '));
+            let word = head.trim_end_matches(|c: char| {
+                c.is_ascii_digit() || matches!(c, '[' | ']' | '(' | ')' | '^' | ' ')
+            });
             let word = word.to_lowercase();
             if ANSWER.contains(&word.as_str()) {
                 topic.answer = true;
@@ -250,7 +255,9 @@ impl Message {
         let mut look = |text: &str, at: At| {
             for mark in marks {
                 for value in mark.all_in(text) {
-                    if found.len() < 1000 && !found.iter().any(|one| one.at == at && one.value == value) {
+                    if found.len() < 1000
+                        && !found.iter().any(|one| one.at == at && one.value == value)
+                    {
                         found.push(Found { value, at });
                     }
                 }
@@ -260,7 +267,8 @@ impl Message {
             look(&one.email, At::Address);
         }
         for field in WENT {
-            self.all_fields(field).for_each(|text| look(text, At::Address));
+            self.all_fields(field)
+                .for_each(|text| look(text, At::Address));
         }
         for id in self.in_reply_to.iter().chain(&self.references) {
             look(id, At::Id);
@@ -276,7 +284,11 @@ impl Message {
         let value = |name: &str| self.field(name).unwrap_or_default().trim().to_lowercase();
         let subject = self.subject.to_lowercase();
         let report = self.report();
-        let from = self.from.first().map(|one| one.email.to_lowercase()).unwrap_or_default();
+        let from = self
+            .from
+            .first()
+            .map(|one| one.email.to_lowercase())
+            .unwrap_or_default();
         let user = from.split('@').next().unwrap_or_default();
 
         let auto = value("Auto-Submitted");
@@ -296,7 +308,10 @@ impl Message {
             "X-MS-Exchange-Inbox-Rules-Loop",
             "X-Google-AutoReply",
         ] {
-            if self.field(name).is_some_and(|value| !value.trim().eq_ignore_ascii_case("no")) {
+            if self
+                .field(name)
+                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("no"))
+            {
                 signs.push(name);
             }
         }
@@ -305,7 +320,10 @@ impl Message {
             signs.push("X-Auto-Response-Suppress");
         }
         let precedence = value("Precedence");
-        if matches!(precedence.as_str(), "bulk" | "junk" | "list" | "auto_reply" | "auto-reply") {
+        if matches!(
+            precedence.as_str(),
+            "bulk" | "junk" | "list" | "auto_reply" | "auto-reply"
+        ) {
             signs.push("Precedence");
         }
         for name in ["List-Id", "List-Post", "List-Unsubscribe", "Feedback-ID"] {
@@ -314,17 +332,28 @@ impl Message {
             }
         }
         // Nobody wants to hear that this could not be delivered.
-        if self.field("Return-Path").is_some_and(|path| matches!(path.trim(), "<>" | "< >")) {
+        if self
+            .field("Return-Path")
+            .is_some_and(|path| matches!(path.trim(), "<>" | "< >"))
+        {
             signs.push("Return-Path");
         }
-        let post = matches!(user, "mailer-daemon" | "postmaster" | "mail-daemon" | "mailerdaemon")
-            || user.starts_with("microsoftexchange329e");
+        let post = matches!(
+            user,
+            "mailer-daemon" | "postmaster" | "mail-daemon" | "mailerdaemon"
+        ) || user.starts_with("microsoftexchange329e");
         let flat: String = user.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        if post || ["noreply", "donotreply", "nichtantworten", "nepasrepondre"].iter().any(|one| flat.contains(one)) {
+        if post
+            || ["noreply", "donotreply", "nichtantworten", "nepasrepondre"]
+                .iter()
+                .any(|one| flat.contains(one))
+        {
             signs.push("sender");
         }
         let topic = self.topic().text.to_lowercase();
-        let away = AWAY.iter().any(|words| topic.starts_with(words) || subject.starts_with(words));
+        let away = AWAY
+            .iter()
+            .any(|words| topic.starts_with(words) || subject.starts_with(words));
         let failed = FAILED.iter().any(|words| subject.starts_with(words));
         if away || failed && (post || signs.contains(&"Return-Path")) {
             signs.push("subject");
@@ -333,16 +362,24 @@ impl Message {
             signs.push("report");
         }
         let replied = matches!(precedence.as_str(), "auto_reply" | "auto-reply")
-            || signs
-                .iter()
-                .any(|sign| matches!(*sign, "X-Autoreply" | "X-Autorespond" | "X-Auto-Reply" | "X-Google-AutoReply"));
-        let list = signs.iter().any(|sign| matches!(*sign, "List-Id" | "List-Post"));
+            || signs.iter().any(|sign| {
+                matches!(
+                    *sign,
+                    "X-Autoreply" | "X-Autorespond" | "X-Auto-Reply" | "X-Google-AutoReply"
+                )
+            });
+        let list = signs
+            .iter()
+            .any(|sign| matches!(*sign, "List-Id" | "List-Post"));
         let is = match report {
             Some(Report::Delivery { recipients, .. })
                 if !recipients.is_empty()
-                    && recipients
-                        .iter()
-                        .all(|one| matches!(one.doing, Doing::Delivered | Doing::Relayed | Doing::Expanded)) =>
+                    && recipients.iter().all(|one| {
+                        matches!(
+                            one.doing,
+                            Doing::Delivered | Doing::Relayed | Doing::Expanded
+                        )
+                    }) =>
             {
                 Kind::Receipt
             }
@@ -352,7 +389,11 @@ impl Message {
             None if failed && signs.contains(&"subject") => Kind::Failure,
             None if auto == "auto-replied" || away || replied => Kind::Away,
             None if list => Kind::List,
-            None if signs.contains(&"List-Unsubscribe") || matches!(precedence.as_str(), "bulk" | "junk") => Kind::Bulk,
+            None if signs.contains(&"List-Unsubscribe")
+                || matches!(precedence.as_str(), "bulk" | "junk") =>
+            {
+                Kind::Bulk
+            }
             // Exchange writes the wish for no answer also under what people write.
             None if signs.iter().any(|sign| *sign != "X-Auto-Response-Suppress") => Kind::Program,
             None => Kind::Person,

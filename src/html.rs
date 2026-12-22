@@ -116,9 +116,9 @@ const TAGS: usize = Tag::Silent as usize + 1;
 
 fn tag(name: &[u8]) -> Tag {
     match name {
-        b"div" | b"section" | b"article" | b"header" | b"footer" | b"main" | b"nav" | b"aside" | b"address"
-        | b"center" | b"form" | b"fieldset" | b"figure" | b"figcaption" | b"dl" | b"dt" | b"dd" | b"body"
-        | b"caption" | b"details" | b"summary" | b"option" => Tag::Block,
+        b"div" | b"section" | b"article" | b"header" | b"footer" | b"main" | b"nav" | b"aside"
+        | b"address" | b"center" | b"form" | b"fieldset" | b"figure" | b"figcaption" | b"dl"
+        | b"dt" | b"dd" | b"body" | b"caption" | b"details" | b"summary" | b"option" => Tag::Block,
         b"p" => Tag::P,
         b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => Tag::Heading,
         b"blockquote" => Tag::Quote,
@@ -130,9 +130,8 @@ fn tag(name: &[u8]) -> Tag {
         b"td" | b"th" => Tag::Cell,
         b"pre" | b"listing" | b"xmp" => Tag::Pre,
         b"a" => Tag::Link,
-        b"script" | b"style" | b"title" | b"template" | b"iframe" | b"noembed" | b"noframes" | b"object" => {
-            Tag::Silent
-        }
+        b"script" | b"style" | b"title" | b"template" | b"iframe" | b"noembed" | b"noframes"
+        | b"object" => Tag::Silent,
         _ => Tag::Other,
     }
 }
@@ -160,7 +159,19 @@ struct Given {
 }
 
 const KEPT: [&str; 14] = [
-    "style", "class", "id", "href", "src", "srcset", "alt", "width", "height", "hidden", "background", "type", "start",
+    "style",
+    "class",
+    "id",
+    "href",
+    "src",
+    "srcset",
+    "alt",
+    "width",
+    "height",
+    "hidden",
+    "background",
+    "type",
+    "start",
     "poster",
 ];
 
@@ -271,13 +282,21 @@ impl Maker {
                 self.line(1);
                 return;
             }
-            b"img" | b"input" | b"meta" | b"link" | b"area" | b"base" | b"col" | b"embed" | b"source" | b"track"
-            | b"wbr" | b"param" | b"keygen" | b"frame" | b"basefont" | b"bgsound" => return,
+            b"img" | b"input" | b"meta" | b"link" | b"area" | b"base" | b"col" | b"embed"
+            | b"source" | b"track" | b"wbr" | b"param" | b"keygen" | b"frame" | b"basefont"
+            | b"bgsound" => return,
             _ => {}
         }
         let tag = tag(name);
         match tag {
-            Tag::P | Tag::Block | Tag::Heading | Tag::List | Tag::Numbers | Tag::Table | Tag::Quote | Tag::Pre => {
+            Tag::P
+            | Tag::Block
+            | Tag::Heading
+            | Tag::List
+            | Tag::Numbers
+            | Tag::Table
+            | Tag::Quote
+            | Tag::Pre => {
                 self.replace(Tag::P, &[Tag::Cell, Tag::Item, Tag::Quote, Tag::Block]);
             }
             Tag::Item => self.replace(Tag::Item, &[Tag::List, Tag::Numbers]),
@@ -290,7 +309,9 @@ impl Maker {
         let size = font_size(&style);
         let one = Open {
             tag,
-            hidden: above.is_some_and(|above| above.hidden) || given.get("hidden").is_some() || conceals(&style),
+            hidden: above.is_some_and(|above| above.hidden)
+                || given.get("hidden").is_some()
+                || conceals(&style),
             flat: size.map_or(above.is_some_and(|above| above.flat), |size| size == 0.0),
             next: given.get("start").and_then(|n| n.parse().ok()).unwrap_or(1),
             mark: None,
@@ -382,7 +403,12 @@ impl Maker {
             .take(BACK)
             .position(|one| one.tag == tag || within.contains(&one.tag));
         if let Some(back) = found
-            && self.open.iter().rev().nth(back).is_some_and(|one| one.tag == tag)
+            && self
+                .open
+                .iter()
+                .rev()
+                .nth(back)
+                .is_some_and(|one| one.tag == tag)
         {
             for _ in 0..=back {
                 self.pop();
@@ -402,7 +428,8 @@ impl Maker {
         // Elements of a table are closed only within it.
         while let Some(last) = self.open.last() {
             let found = last.tag == tag;
-            let wall = last.tag == Tag::Cell && matches!(tag, Tag::Other | Tag::Block | Tag::P | Tag::Link);
+            let wall = last.tag == Tag::Cell
+                && matches!(tag, Tag::Other | Tag::Block | Tag::P | Tag::Link);
             if wall && !found {
                 break;
             }
@@ -429,7 +456,9 @@ impl Maker {
             }
             Tag::P => self.line(1),
             Tag::Heading => self.line(2),
-            Tag::Block | Tag::List | Tag::Numbers | Tag::Item | Tag::Pre | Tag::Table => self.line(1),
+            Tag::Block | Tag::List | Tag::Numbers | Tag::Item | Tag::Pre | Tag::Table => {
+                self.line(1)
+            }
             Tag::Row => {
                 self.fresh = false;
                 self.line(1);
@@ -519,7 +548,11 @@ impl Maker {
             for _ in 0..self.tabs {
                 text.push('\t');
             }
-        } else if self.space && self.ends == 0 && !text.is_empty() && !text.ends_with([' ', '\t', '\n']) {
+        } else if self.space
+            && self.ends == 0
+            && !text.is_empty()
+            && !text.ends_with([' ', '\t', '\n'])
+        {
             text.push(' ');
         }
         let blank = word.contains('\u{A0}');
@@ -551,7 +584,11 @@ impl Maker {
             return;
         }
         let has = |name: &str| class.split_ascii_whitespace().any(|one| one == name);
-        let begins = |name: &str| class.split_ascii_whitespace().any(|one| one.starts_with(name));
+        let begins = |name: &str| {
+            class
+                .split_ascii_whitespace()
+                .any(|one| one.starts_with(name))
+        };
         // These are followed by what is quoted, in elements beside them.
         let rest = matches!(id.as_str(), "divrplyfwdmsg" | "x_divrplyfwdmsg" | "appendonsend" | "stopspelling")
             || has("moz-cite-prefix")
@@ -572,15 +609,26 @@ impl Maker {
             || begins("ntes-mailmaster-quote")
             || matches!(
                 id.as_str(),
-                "isreplycontent" | "isforwardcontent" | "reply-intro" | "replybody1" | "ntes-pcmail-quote"
+                "isreplycontent"
+                    | "isforwardcontent"
+                    | "reply-intro"
+                    | "replybody1"
+                    | "ntes-pcmail-quote"
             )
-            || given.name == b"blockquote" && given.get("type").is_some_and(|kind| kind.eq_ignore_ascii_case("cite"));
+            || given.name == b"blockquote"
+                && given
+                    .get("type")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("cite"));
         let signature = has("gmail_signature")
             || has("moz-signature")
             || begins("protonmail_signature_block")
             || matches!(
                 id.as_str(),
-                "signature" | "x_signature" | "ms-outlook-mobile-signature" | "applemailsignature" | "applelinksignature"
+                "signature"
+                    | "x_signature"
+                    | "ms-outlook-mobile-signature"
+                    | "applemailsignature"
+                    | "applelinksignature"
                     | "ntes-pcmail-signature"
             )
             || begins("ntes-mailmaster-sign");
@@ -637,7 +685,9 @@ impl Maker {
                 found.push((source.to_owned(), tiny));
             }
             if let Some(set) = given.get("srcset") {
-                let all = set.split(", ").filter_map(|one| one.split_ascii_whitespace().next());
+                let all = set
+                    .split(", ")
+                    .filter_map(|one| one.split_ascii_whitespace().next());
                 found.extend(all.map(|one| (one.to_owned(), tiny)));
             }
         } else if let Some(source) = given.get("background") {
@@ -660,9 +710,8 @@ impl Maker {
             });
         }
         let other = match name {
-            b"iframe" | b"frame" | b"script" | b"embed" | b"audio" | b"video" | b"source" | b"track" => {
-                [given.get("src"), given.get("poster")]
-            }
+            b"iframe" | b"frame" | b"script" | b"embed" | b"audio" | b"video" | b"source"
+            | b"track" => [given.get("src"), given.get("poster")],
             b"link" => [given.get("href"), None],
             _ => [None, None],
         };
@@ -777,9 +826,14 @@ fn addresses(style: &str, found: &mut dyn FnMut(&str)) {
             _ => (0, rest.find([')', ';', '}'])),
         };
         let address = rest.get(from..).unwrap_or_default();
-        let address = address.get(..end.unwrap_or(address.len())).unwrap_or_default();
+        let address = address
+            .get(..end.unwrap_or(address.len()))
+            .unwrap_or_default();
         // `@import url(…)` is found again as `url(`.
-        if !address.get(..4).is_some_and(|head| head.eq_ignore_ascii_case("url(")) {
+        if !address
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case("url("))
+        {
             if !address.trim().is_empty() {
                 found(address.trim());
             }
@@ -817,7 +871,8 @@ fn font_size(style: &str) -> Option<f64> {
 fn conceals(style: &str) -> bool {
     !style.is_empty()
         && (property(style, "display") == Some("none")
-            || property(style, "visibility").is_some_and(|value| matches!(value, "hidden" | "collapse"))
+            || property(style, "visibility")
+                .is_some_and(|value| matches!(value, "hidden" | "collapse"))
             || length(style, "opacity") == Some(0.0)
             || length(style, "max-height") == Some(0.0)
             || length(style, "max-width") == Some(0.0))
@@ -825,7 +880,9 @@ fn conceals(style: &str) -> bool {
 
 /// Whether a paragraph has no empty line before it: those of Outlook, and those that say so.
 fn tight(given: &Given, style: &str) -> bool {
-    given.get("class").is_some_and(|class| class.starts_with("Mso"))
+    given
+        .get("class")
+        .is_some_and(|class| class.starts_with("Mso"))
         || length(style, "margin") == Some(0.0)
         || length(style, "margin-top") == Some(0.0)
 }

@@ -7,6 +7,8 @@ mod html;
 mod letters;
 mod message;
 mod name;
+#[cfg(feature = "outlook")]
+mod outlook;
 mod pages;
 mod read;
 mod report;

@@ -3,8 +3,8 @@
 use jiff::civil;
 use jiff::tz::{Offset, TimeZone};
 use mail_parser::{
-    Address as Heard, AddressList, DecodeProblems, HeaderForm, HeaderName, MessageParser, MessagePart, MessageRef,
-    PartFlags, PartKind,
+    Address as Heard, AddressList, DecodeProblems, HeaderForm, HeaderName, MessageParser,
+    MessagePart, MessageRef, PartFlags, PartKind,
 };
 
 use crate::error::{Error, Trouble};
@@ -67,7 +67,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Message, Error> {
     }
     if bytes.starts_with(&[0x78, 0x9F, 0x3E, 0x22]) {
         #[cfg(feature = "outlook")]
-        return crate::outlook::tnef(bytes, &mut room, 0);
+        return crate::outlook::tnef(bytes, &mut room);
         #[cfg(not(feature = "outlook"))]
         return Err(Error::Outlook);
     }
@@ -121,7 +121,9 @@ fn start(mut bytes: &[u8]) -> &[u8] {
     }
     if bytes.starts_with(b"From ") || bytes.starts_with(b">From ") {
         let end = bytes.iter().position(|byte| *byte == b'\n');
-        bytes = bytes.get(end.map_or(bytes.len(), |end| end + 1)..).unwrap_or_default();
+        bytes = bytes
+            .get(end.map_or(bytes.len(), |end| end + 1)..)
+            .unwrap_or_default();
     }
     bytes
 }
@@ -129,10 +131,26 @@ fn start(mut bytes: &[u8]) -> &[u8] {
 /// Whether this is a header field that messages have. One is enough to call it a message.
 fn known(name: &str) -> bool {
     const NAMES: [&str; 16] = [
-        "from", "to", "cc", "subject", "date", "message-id", "received", "return-path", "sender", "reply-to",
-        "mime-version", "content-type", "delivered-to", "references", "in-reply-to", "bcc",
+        "from",
+        "to",
+        "cc",
+        "subject",
+        "date",
+        "message-id",
+        "received",
+        "return-path",
+        "sender",
+        "reply-to",
+        "mime-version",
+        "content-type",
+        "delivered-to",
+        "references",
+        "in-reply-to",
+        "bcc",
     ];
-    NAMES.iter().any(|one| one.eq_ignore_ascii_case(name.trim()))
+    NAMES
+        .iter()
+        .any(|one| one.eq_ignore_ascii_case(name.trim()))
 }
 
 struct Reader<'r> {
@@ -182,6 +200,19 @@ impl Reader<'_> {
             body.text = html::page(&body.html).text;
         }
         message.text = body.text;
+        #[cfg(feature = "outlook")]
+        if message.text.trim().is_empty() {
+            // Outlook may put the letter itself into the `winmail.dat`.
+            let letter = message.attachments.iter().find_map(|one| match one.place {
+                Place::Unpacked => one.message.as_deref(),
+                _ => None,
+            });
+            if let Some(letter) = letter {
+                let (text, html) = (letter.text.clone(), letter.html.clone());
+                message.text = text;
+                body.html = html.unwrap_or(body.html);
+            }
+        }
         if !body.html.is_empty() {
             let page = html::page(&body.html);
             for one in &mut message.attachments {
@@ -199,7 +230,13 @@ impl Reader<'_> {
         message
     }
 
-    fn head(&mut self, from: MessageRef<'_>, message: &mut Message, number: &str, hint: Option<&str>) {
+    fn head(
+        &mut self,
+        from: MessageRef<'_>,
+        message: &mut Message,
+        number: &str,
+        hint: Option<&str>,
+    ) {
         let mut told = false;
         let mut date = 0;
         for header in from.headers().iter() {
@@ -211,7 +248,10 @@ impl Reader<'_> {
                 if !all.is_empty() {
                     message.push(Trouble::RepeatedField(field));
                 }
-                let good = parsed.value().as_address().is_none_or(|found| addresses(found, all));
+                let good = parsed
+                    .value()
+                    .as_address()
+                    .is_none_or(|found| addresses(found, all));
                 if !good {
                     message.push(Trouble::BadAddress(field));
                 }
@@ -364,18 +404,34 @@ impl Reader<'_> {
                 }
                 message.tell(Trouble::BadEncoding, number);
             } else {
-                message.tell(Trouble::UnknownEncoding(how.chars().take(40).collect()), number);
+                message.tell(
+                    Trouble::UnknownEncoding(how.chars().take(40).collect()),
+                    number,
+                );
             }
         }
         bytes.into_owned()
     }
 
     /// A part that is the letter itself, or a piece of it.
-    fn letter(&mut self, part: MessagePart<'_>, number: &str, kind: &Kind, message: &mut Message, body: &mut Body) {
+    fn letter(
+        &mut self,
+        part: MessagePart<'_>,
+        number: &str,
+        kind: &Kind,
+        message: &mut Message,
+        body: &mut Body,
+    ) {
         let bytes = self.bytes(part, number, message);
         let is_html = matches!(part.kind(), PartKind::Html);
         let named = kind.get("charset").map(str::to_owned);
-        let label = named.or_else(|| if is_html { letters::of_html(&bytes) } else { None });
+        let label = named.or_else(|| {
+            if is_html {
+                letters::of_html(&bytes)
+            } else {
+                None
+            }
+        });
         let read = letters::read(&bytes, label.as_deref(), body.hint.as_deref());
         if read.other {
             message.tell(Trouble::OtherLetters(read.used), number);
@@ -390,9 +446,13 @@ impl Reader<'_> {
             }
             append(&mut body.html, &read.text);
         } else {
-            let flowed = kind.get("format").is_some_and(|how| how.trim().eq_ignore_ascii_case("flowed"));
+            let flowed = kind
+                .get("format")
+                .is_some_and(|how| how.trim().eq_ignore_ascii_case("flowed"));
             let text = if flowed {
-                let close = kind.get("delsp").is_some_and(|how| how.trim().eq_ignore_ascii_case("yes"));
+                let close = kind
+                    .get("delsp")
+                    .is_some_and(|how| how.trim().eq_ignore_ascii_case("yes"));
                 unflow(&read.text, close)
             } else {
                 read.text
@@ -445,12 +505,21 @@ impl Reader<'_> {
         };
         match kind.name.as_str() {
             "application/pkcs7-mime" | "application/x-pkcs7-mime" => {
-                let signed = kind.get("smime-type").is_some_and(|how| how.eq_ignore_ascii_case("signed-data"));
+                let signed = kind
+                    .get("smime-type")
+                    .is_some_and(|how| how.eq_ignore_ascii_case("signed-data"));
                 let certificates = kind
                     .get("smime-type")
                     .is_some_and(|how| how.eq_ignore_ascii_case("certs-only"));
                 if !certificates {
-                    message.tell(if signed { Trouble::Sealed } else { Trouble::Encrypted }, number);
+                    message.tell(
+                        if signed {
+                            Trouble::Sealed
+                        } else {
+                            Trouble::Encrypted
+                        },
+                        number,
+                    );
                 }
             }
             "message/partial" | "message/external-body" => message.tell(Trouble::Elsewhere, number),
@@ -518,7 +587,12 @@ impl Kind {
     fn of(part: MessagePart<'_>, hint: Option<&str>) -> Self {
         let found = Self::field(part, HeaderName::ContentType, hint);
         found.unwrap_or_else(|| Self {
-            name: if part.is_message() { "message/rfc822" } else { "text/plain" }.to_owned(),
+            name: if part.is_message() {
+                "message/rfc822"
+            } else {
+                "text/plain"
+            }
+            .to_owned(),
             about: Vec::new(),
         })
     }
@@ -550,7 +624,10 @@ impl Kind {
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.about.iter().find(|one| one.0 == name).map(|one| one.1.as_str())
+        self.about
+            .iter()
+            .find(|one| one.0 == name)
+            .map(|one| one.1.as_str())
     }
 }
 
@@ -571,7 +648,11 @@ fn tidy(text: &str) -> String {
 /// Some programs write a name in percents without saying so. It is one only if all of it makes text beyond ASCII.
 fn percent_name(name: &str) -> String {
     let made = html::percent(name);
-    if name.is_ascii() && !made.is_ascii() { made } else { name.to_owned() }
+    if name.is_ascii() && !made.is_ascii() {
+        made
+    } else {
+        name.to_owned()
+    }
 }
 
 fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
@@ -580,11 +661,16 @@ fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
         let email = tidy(email.unwrap_or_default());
         let name = tidy(name.unwrap_or_default());
         // One without a domain is one within an office. A space or a second `@` is none.
-        let fits = email.starts_with('"') || !email.contains([' ', '<', '>', ',']) && email.matches('@').count() < 2;
+        let fits = email.starts_with('"')
+            || !email.contains([' ', '<', '>', ',']) && email.matches('@').count() < 2;
         good &= fits && !email.is_empty();
         if !email.is_empty() || !name.is_empty() {
             all.push(Address {
-                name: if !fits && name.is_empty() { email.clone() } else { name },
+                name: if !fits && name.is_empty() {
+                    email.clone()
+                } else {
+                    name
+                },
                 email: if fits { email } else { String::new() },
                 group: group.map(tidy),
             });
@@ -595,7 +681,11 @@ fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
             Heard::Mailbox(one) => add(one.name(), one.address(), None),
             Heard::Group(group) => {
                 for one in group.mailboxes() {
-                    add(one.name(), one.address(), Some(group.name().unwrap_or_default()));
+                    add(
+                        one.name(),
+                        one.address(),
+                        Some(group.name().unwrap_or_default()),
+                    );
                 }
             }
         }
@@ -605,12 +695,25 @@ fn addresses(found: AddressList<'_>, all: &mut Vec<Address>) -> bool {
 
 fn when(at: &mail_parser::DateTime) -> Option<jiff::ZonedDateTime> {
     let small = |number: u8| i8::try_from(number).ok();
-    let date = civil::Date::new(i16::try_from(at.year).ok()?, small(at.month)?, small(at.day)?).ok()?;
+    let date = civil::Date::new(
+        i16::try_from(at.year).ok()?,
+        small(at.month)?,
+        small(at.day)?,
+    )
+    .ok()?;
     // A leap second is the one before.
-    let time = civil::Time::new(small(at.hour)?, small(at.minute)?, small(at.second.min(59))?, 0).ok()?;
+    let time = civil::Time::new(
+        small(at.hour)?,
+        small(at.minute)?,
+        small(at.second.min(59))?,
+        0,
+    )
+    .ok()?;
     let offset = i32::from(at.tz_hour) * 3600 + i32::from(at.tz_minute) * 60;
     let offset = Offset::from_seconds(if at.tz_before_gmt { -offset } else { offset }).ok()?;
-    TimeZone::fixed(offset).to_zoned_datetime(date.to_datetime(time)).ok()
+    TimeZone::fixed(offset)
+        .to_zoned_datetime(date.to_datetime(time))
+        .ok()
 }
 
 /// Puts a piece behind another on a new line.
@@ -643,7 +746,11 @@ fn unflow(text: &str, close: bool) -> String {
             }
         }
         if rest.ends_with(' ') && !sign {
-            out.push_str(if close { rest.strip_suffix(' ').unwrap_or(rest) } else { rest });
+            out.push_str(if close {
+                rest.strip_suffix(' ').unwrap_or(rest)
+            } else {
+                rest
+            });
             // It goes on only in a line quoted as deeply.
             before = Some(depth);
         } else {
@@ -658,7 +765,9 @@ fn unflow(text: &str, close: bool) -> String {
 
 /// Uuencoded bytes: from `begin` to `end`.
 fn uudecode(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut lines = bytes.split(|byte| *byte == b'\n').skip_while(|line| !line.starts_with(b"begin "));
+    let mut lines = bytes
+        .split(|byte| *byte == b'\n')
+        .skip_while(|line| !line.starts_with(b"begin "));
     lines.next()?;
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     for line in lines {
@@ -666,11 +775,14 @@ fn uudecode(bytes: &[u8]) -> Option<Vec<u8>> {
         if line == b"end" {
             return Some(out);
         }
-        let Some((first, rest)) = line.split_first() else { continue };
+        let Some((first, rest)) = line.split_first() else {
+            continue;
+        };
         let length = usize::from(first.wrapping_sub(32) & 63);
         let from = out.len();
         for four in rest.chunks(4) {
-            let six = |at: usize| u32::from(four.get(at).map_or(0, |byte| byte.wrapping_sub(32) & 63));
+            let six =
+                |at: usize| u32::from(four.get(at).map_or(0, |byte| byte.wrapping_sub(32) & 63));
             let all = six(0) << 18 | six(1) << 12 | six(2) << 6 | six(3);
             let [_, one, two, three] = all.to_be_bytes();
             out.extend([one, two, three]);
