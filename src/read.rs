@@ -394,10 +394,14 @@ impl Reader<'_> {
             bytes,
             message: inner,
         };
-        #[cfg(feature = "outlook")]
         if attachment.bytes.starts_with(&[0x78, 0x9F, 0x3E, 0x22]) {
-            crate::outlook::unpack(attachment, message, self.room);
-            return;
+            #[cfg(feature = "outlook")]
+            {
+                crate::outlook::unpack(attachment, message, self.room);
+                return;
+            }
+            #[cfg(not(feature = "outlook"))]
+            message.tell(Trouble::Outlook, number);
         }
         message.attachments.push(attachment);
     }

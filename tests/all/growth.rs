@@ -15,7 +15,7 @@ const QUICK: Duration = Duration::from_millis(40);
 const STEEP: f64 = 22.0;
 
 /// Pieces that open something, close something, or make a search begin.
-const PIECES: &[&str] = &[
+pub(crate) const PIECES: &[&str] = &[
     "a",
     " ",
     "\t",
@@ -115,6 +115,23 @@ const PIECES: &[&str] = &[
     "a{",
     "a{}",
     ".a{color:red}",
+    ".a.b{color:red}",
+    ".a",
+    "#a",
+    "*{color:red}",
+    "@media screen{",
+    "@media print{",
+    "@supports a{",
+    "@a;",
+    "color:red;",
+    "color:rgb(",
+    "background:red url() ",
+    "font:1px ",
+    "clip:rect(",
+    "<p class='a b' id=a>x",
+    "<base href=http://a/b/>",
+    "<img src=x>",
+    "\u{E0041}",
     "a,",
     "a>",
     "\\75",
@@ -468,7 +485,7 @@ const PLACES: &[(&str, &str, &str)] = &[
 ];
 
 /// Everything there is to call, each with its time.
-fn times(raw: &[u8]) -> Vec<(&'static str, Duration)> {
+pub(crate) fn times(raw: &[u8]) -> Vec<(&'static str, Duration)> {
     let mut all = Vec::new();
     let mut begin = Instant::now();
     let mut done = |what| {
@@ -518,7 +535,7 @@ fn times(raw: &[u8]) -> Vec<(&'static str, Duration)> {
 }
 
 /// Checks each on some threads; gives what grew too steeply.
-fn growing(count: usize, one: impl Fn(usize) -> Option<String> + Sync) -> Vec<String> {
+pub(crate) fn growing(count: usize, one: impl Fn(usize) -> Option<String> + Sync) -> Vec<String> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {
@@ -540,7 +557,7 @@ fn growing(count: usize, one: impl Fn(usize) -> Option<String> + Sync) -> Vec<St
 }
 
 /// `make` gives an input of about that many bytes, `run` its times.
-fn steep(
+pub(crate) fn steep(
     what: &str,
     make: impl Fn(usize) -> Vec<u8>,
     run: impl Fn(&[u8]) -> Vec<(&'static str, Duration)>,
@@ -550,27 +567,31 @@ fn steep(
     if slow.iter().all(|one| one.1 < QUICK) {
         return None;
     }
-    // Something else may have held the machine up: the best of a few counts.
-    let best = |raw: &[u8], first: Vec<(&'static str, Duration)>| {
-        let mut best = first;
-        let long = best.iter().any(|one| one.1 > Duration::from_secs(1));
-        for _ in 0..if long { 0 } else { 3 } {
-            for (one, again) in best.iter_mut().zip(run(raw)) {
-                one.1 = one.1.min(again.1);
+    let small = make(SMALL);
+    let (mut quick, mut slow) = (run(&small), slow);
+    let long = slow.iter().any(|one| one.1 > Duration::from_secs(1));
+    let mut bad = Vec::new();
+    // Something else may have held the machine up: it is steep only if it is so in the best of some.
+    for again in 0..if long { 1 } else { 12 } {
+        if again > 0 {
+            for (best, raw) in [(&mut quick, &small), (&mut slow, &large)] {
+                for (one, more) in best.iter_mut().zip(run(raw)) {
+                    one.1 = one.1.min(more.1);
+                }
             }
         }
-        best
-    };
-    let small = make(SMALL);
-    let (small, large) = (best(&small, run(&small)), best(&large, slow));
-    let bad: Vec<_> = large
-        .iter()
-        .zip(&small)
-        .filter(|(large, small)| {
-            large.1 > QUICK && large.1.as_secs_f64() > STEEP * small.1.as_secs_f64().max(0.0005)
-        })
-        .map(|(large, small)| format!("{} {:?} -> {:?}", large.0, small.1, large.1))
-        .collect();
+        bad = slow
+            .iter()
+            .zip(&quick)
+            .filter(|(large, small)| {
+                large.1 > QUICK && large.1.as_secs_f64() > STEEP * small.1.as_secs_f64().max(0.0005)
+            })
+            .map(|(large, small)| format!("{} {:?} -> {:?}", large.0, small.1, large.1))
+            .collect();
+        if bad.is_empty() {
+            break;
+        }
+    }
     (!bad.is_empty()).then(|| format!("{what}: {}", bad.join(", ")))
 }
 

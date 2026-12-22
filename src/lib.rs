@@ -15,6 +15,7 @@ mod html;
 #[cfg(feature = "imap")]
 pub mod imap;
 mod letters;
+mod look;
 mod message;
 mod mime;
 mod name;

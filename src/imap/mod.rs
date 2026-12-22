@@ -24,17 +24,17 @@ use wire::{Item, Line, Lines};
 /// How much a session takes from a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes of one message. 100 MiB. Get [`What::About`] first, and leave out what is larger.
+    /// Bytes of one message. 50 MiB, as [`read`](crate::read) takes. Get [`What::About`] first, and leave out what is larger.
     pub message: usize,
-    /// Bytes of all that comes for one [`Ask`]. 200 MiB: ask for few messages at a time.
+    /// Bytes of all that comes for one [`Ask`]. 100 MiB: ask for few messages at a time.
     pub answer: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            message: 100 << 20,
-            answer: 200 << 20,
+            message: 50 << 20,
+            answer: 100 << 20,
         }
     }
 }
@@ -270,7 +270,8 @@ pub struct Opened {
 
 impl Opened {
     /// What to give as [`Find::after`], from what you have kept: the last number, or 0 if the numbers mean something
-    /// else now. Then all messages come again, and you know those you have by their message id.
+    /// else now. Then all messages come again, and you know those you have by a hash of their bytes: anybody can
+    /// use a message id again.
     pub fn after(&self, validity: u32, last: u32) -> u32 {
         if validity == self.validity { last } else { 0 }
     }
@@ -281,14 +282,24 @@ impl Opened {
 pub struct Got {
     /// Its number in this mailbox (UID).
     pub id: u32,
-    /// Its bytes.
+    /// How many bytes it has, as the server says. Exchange only estimates it: see [`Got::fits`].
     pub size: u64,
     /// When it came into the mailbox.
     pub arrived: Option<ZonedDateTime>,
     /// What it is marked with.
     pub flags: Vec<Flag>,
-    /// The message or its header, for [`read`](crate::read). Empty for [`What::About`].
-    pub bytes: Vec<u8>,
+    /// The message or its header, for [`read`](crate::read). `None` for [`What::About`], and if the server has not
+    /// given it though it was asked: then the message is still there, and nothing of it is here.
+    pub bytes: Option<Vec<u8>>,
+}
+
+impl Got {
+    /// Whether as many bytes came of a whole message as the server says it has. If not, the server has miscounted, as
+    /// Exchange does, or the message is damaged there.
+    pub fn fits(&self) -> bool {
+        let came = self.bytes.as_ref().map(Vec::len);
+        came.and_then(|came| u64::try_from(came).ok()) == Some(self.size)
+    }
 }
 
 impl fmt::Debug for Got {
@@ -298,7 +309,7 @@ impl fmt::Debug for Got {
             .field("size", &self.size)
             .field("arrived", &self.arrived)
             .field("flags", &self.flags)
-            .field("bytes", &self.bytes.len())
+            .field("bytes", &self.bytes.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -654,8 +665,10 @@ impl Session {
 
     fn login(&self, user: &str, password: &Secret) -> Result<Vec<Command>, Fault> {
         let password = &password.0;
-        if user.contains(['\0', '\r', '\n']) || password.contains(['\0', '\r', '\n']) {
-            return Err(Fault::BadAsk("password"));
+        for (what, text) in [("user", user), ("password", password.as_str())] {
+            if text.contains(['\0', '\r', '\n']) {
+                return Err(Fault::BadAsk(what));
+            }
         }
         let first = if self.can("AUTH=PLAIN") {
             self.sasl("PLAIN", &format!("\0{user}\0{password}"), Kind::Plain)
@@ -691,9 +704,10 @@ impl Session {
 
     fn token(&self, user: &str, token: &Secret) -> Result<Vec<Command>, Fault> {
         let token = &token.0;
-        let bad = |text: &str| text.contains(|c: char| c.is_control());
-        if bad(user) || bad(token) {
-            return Err(Fault::BadAsk("token"));
+        for (what, text) in [("user", user), ("token", token.as_str())] {
+            if text.contains(|c: char| c.is_control()) {
+                return Err(Fault::BadAsk(what));
+            }
         }
         let first = if self.can("AUTH=XOAUTH2") {
             let said = format!("user={user}\u{1}auth=Bearer {token}\u{1}\u{1}");
@@ -980,7 +994,7 @@ impl Session {
             size: 0,
             arrived: None,
             flags: Vec::new(),
-            bytes: Vec::new(),
+            bytes: None,
         };
         let mut items = items.into_iter();
         while let (Some(name), Some(value)) = (items.next(), items.next()) {
@@ -1002,7 +1016,7 @@ impl Session {
                 }
                 _ if name.starts_with("BODY[") => {
                     if let Item::Word(bytes) | Item::Text(bytes) = value {
-                        one.bytes = bytes;
+                        one.bytes = Some(bytes);
                     }
                 }
                 _ => {}
@@ -1020,7 +1034,7 @@ impl Session {
                 if !one.flags.is_empty() {
                     known.flags = one.flags;
                 }
-                if !one.bytes.is_empty() {
+                if one.bytes.is_some() {
                     known.bytes = one.bytes;
                 }
             }

@@ -2,6 +2,7 @@ use std::io::{Cursor, Write};
 
 use mail::{Error, Limits, Message, Place, read};
 
+use super::growth::{growing, steep, times};
 use super::{bytes, problems};
 
 const WIDE: u32 = 0x1F;
@@ -357,6 +358,10 @@ fn a_winmail_dat_within_a_message() {
 }
 
 fn rtf(text: &[u8]) -> Message {
+    bytes(&packed(text))
+}
+
+fn packed(text: &[u8]) -> Vec<u8> {
     let mut packed = u32::try_from(text.len() + 12)
         .unwrap()
         .to_le_bytes()
@@ -370,7 +375,7 @@ fn rtf(text: &[u8]) -> Message {
         0x0006_9003,
         &list(&[(0x1009, BYTES, &packed)]),
     ));
-    bytes(&out)
+    out
 }
 
 #[test]
@@ -477,4 +482,44 @@ fn hostile() {
     let mut out = b"\x78\x9F\x3E\x22\x01\0".to_vec();
     out.extend(attribute(1, 0x0006_9003, &list(&[(0x1009, BYTES, &large)])));
     assert_eq!(bytes(&out).text.trim(), "hello world");
+}
+
+#[test]
+fn time_grows_with_the_size_of_rtf() {
+    const RTF: &[&str] = &[
+        "{",
+        "}",
+        "{}",
+        "\\",
+        "\\a",
+        "\\par ",
+        "\\'e9",
+        "\\u1 ?",
+        "\\uc9 ",
+        "\\f1 ",
+        "{\\f1 x;}",
+        "{\\*\\a x}",
+        "{\\*\\htmltag1 <b>}",
+        "\\htmlrtf ",
+        "\\htmlrtf0 ",
+        "\\bin9 ",
+        "\\ansicpg932 ",
+        "{\\b x}",
+        "x",
+        "\n",
+        "{\\fonttbl{\\f1 x;}}",
+    ];
+    let heads = [
+        "{\\rtf1\\ansi\\fromhtml1 {\\*\\htmltag1 <p>}",
+        "{\\rtf1\\ansi\\fromtext ",
+        "{\\rtf1\\ansi\\fromhtml1{\\fonttbl",
+    ];
+    let bad = growing(heads.len() * RTF.len(), |at| {
+        let (head, piece) = (heads[at / RTF.len()], RTF[at % RTF.len()]);
+        let make = |size: usize| {
+            packed(format!("{head}{}}}", piece.repeat(size / piece.len())).as_bytes())
+        };
+        steep(&format!("{piece:?} in {head}"), make, times)
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

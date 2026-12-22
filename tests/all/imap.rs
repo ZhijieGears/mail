@@ -3,6 +3,8 @@ use mail::imap::{
     Ask, Fault, Find, Flag, Limits, Mailbox, Opened, Reply, Secret, Session, Step, What,
 };
 
+use super::growth::{growing, steep};
+
 /// A server that says what is written here, and checks what it is told.
 struct Talk {
     session: Session,
@@ -281,8 +283,16 @@ fn get_messages() {
         panic!("{step:?}")
     };
     assert_eq!(all.iter().map(|one| one.id).collect::<Vec<_>>(), [5, 7]);
-    assert_eq!((all[0].bytes.as_slice(), all[0].size), (b"x".as_slice(), 1));
-    assert_eq!(all[1].bytes, b"Subject: a\r\n\r\n)*\r\n");
+    assert_eq!(
+        (all[0].bytes.as_deref(), all[0].size),
+        (Some(b"x".as_slice()), 1)
+    );
+    assert_eq!(
+        all[1].bytes.as_deref(),
+        Some(b"Subject: a\r\n\r\n)*\r\n".as_slice())
+    );
+    // It said 17, and 18 came.
+    assert_eq!((all[0].fits(), all[1].fits()), (true, false));
     assert_eq!(
         all[1].flags,
         [Flag::Seen, Flag::Word("Imported".to_owned())]
@@ -306,7 +316,38 @@ fn get_messages() {
     else {
         panic!()
     };
-    assert_eq!(all[0].bytes, b"a\r\n");
+    assert_eq!(all[0].bytes.as_deref(), Some(b"a\r\n".as_slice()));
+}
+
+#[test]
+fn a_message_that_never_came_is_not_an_empty_one() {
+    for (says, bytes) in [
+        ("* 1 FETCH (UID 1 FLAGS (\\Seen) RFC822.SIZE 100)\r\n", None),
+        ("* 1 FETCH (UID 1 RFC822.SIZE 100 BODY[] NIL)\r\n", None),
+        (
+            "* 1 FETCH (UID 1 RFC822.SIZE 0 BODY[] {0}\r\n)\r\n",
+            Some(vec![]),
+        ),
+        (
+            "* 1 FETCH (UID 1 RFC822.SIZE 0 BODY[] \"\")\r\n",
+            Some(vec![]),
+        ),
+    ] {
+        let mut talk = Talk::new("");
+        let ask = Ask::Get {
+            ids: vec![1],
+            what: What::Whole,
+        };
+        talk.ask(
+            &ask,
+            "UID FETCH 1 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])",
+        );
+        let Step::Done(Reply::Got(all)) = talk.says(&format!("{says}$ OK\r\n")) else {
+            panic!()
+        };
+        assert_eq!(all[0].fits(), bytes.is_some(), "{says}");
+        assert_eq!(all[0].bytes, bytes, "{says}");
+    }
 }
 
 #[test]
@@ -540,6 +581,13 @@ fn what_cannot_be_sent() {
                 user: "a\nb".to_owned(),
                 password: Secret::new("x"),
             },
+            "user",
+        ),
+        (
+            Ask::Login {
+                user: "a".to_owned(),
+                password: Secret::new("x\0"),
+            },
             "password",
         ),
         (
@@ -655,7 +703,7 @@ fn many_lines_at_once_and_a_large_message_in_small_pieces() {
     let Step::Done(Reply::Got(all)) = last else {
         panic!()
     };
-    assert_eq!(all[0].bytes.len(), 20_000_000);
+    assert_eq!(all[0].bytes.as_ref().map(Vec::len), Some(20_000_000));
     assert!(begin.elapsed().as_secs() < 20);
 }
 
@@ -673,4 +721,89 @@ fn codes() {
         assert_eq!(fault.code(), code);
         assert!(fault.to_string().starts_with(code));
     }
+}
+
+#[test]
+fn time_grows_with_the_size_of_what_comes() {
+    const PIECES: &[&str] = &[
+        "(",
+        ")",
+        "\"",
+        "\"a\" ",
+        "\\",
+        "a ",
+        "a",
+        " ",
+        "1 ",
+        "1:2,",
+        "NIL ",
+        "{",
+        "{1}\r\na ",
+        "[",
+        "]",
+        "BODY[",
+        "BODY[] \"\" ",
+        "UID 1 ",
+        "FLAGS (a) ",
+        "(a) ",
+        "\\Seen ",
+        "&AAA-",
+        "&",
+        "\r",
+        "\n",
+        "\r\n",
+        "\r\n* 1 FETCH (UID 1 BODY[] \"x\")",
+        "\r\n* 1 EXISTS",
+        "\r\n* SEARCH 1",
+        "\r\n* LIST () \"/\" a",
+        "\r\n* OK [UIDNEXT 1] x",
+        "\r\n* OK [",
+        "\r\n* CAPABILITY IDLE",
+        "\r\n* ESEARCH UID ALL 1:3",
+    ];
+    const PLACES: &[&str] = &[
+        "* 1 FETCH (UID 1 BODY[] ",
+        "* 1 FETCH (",
+        "* LIST (",
+        "* LIST () \"/\" ",
+        "* SEARCH ",
+        "* ESEARCH UID ALL ",
+        "* OK [",
+        "* CAPABILITY ",
+        "* ",
+    ];
+    let asks = [
+        Ask::Get {
+            ids: vec![1],
+            what: What::Whole,
+        },
+        Ask::Boxes,
+        Ask::Find(Find::default()),
+    ];
+    let bad = growing(PLACES.len() * PIECES.len(), |at| {
+        let (place, piece) = (PLACES[at / PIECES.len()], PIECES[at % PIECES.len()]);
+        let make = |size: usize| {
+            format!("{place}{}\r\na1 OK\r\n", piece.repeat(size / piece.len())).into_bytes()
+        };
+        let run = |raw: &[u8]| {
+            let ways = asks.iter().flat_map(|ask| [(ask, 1), (ask, 1000)]);
+            let time = |(ask, count): (&Ask, usize)| {
+                let mut session = Session::new(Limits::default());
+                let _ = session
+                    .take(b"* PREAUTH [CAPABILITY IMAP4rev1] x\r\n")
+                    .unwrap();
+                session.ask(ask).unwrap();
+                let begin = std::time::Instant::now();
+                for part in raw.chunks(raw.len() / count + 1) {
+                    if session.take(part).is_err() {
+                        break;
+                    }
+                }
+                ("take", begin.elapsed())
+            };
+            ways.map(time).collect()
+        };
+        steep(&format!("{piece:?} in {place}"), make, run)
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

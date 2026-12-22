@@ -257,6 +257,12 @@ fn no_message_and_too_large() {
         let error = read(begin, &limits).unwrap_err();
         assert_eq!((error, error.code()), (Error::Outlook, "outlook"));
     }
+    #[cfg(not(feature = "outlook"))]
+    {
+        let raw = "From: a@example.com\nContent-Type: application/ms-tnef; name=winmail.dat\nContent-Transfer-Encoding: base64\n\neJ8+Ig==\n";
+        assert_eq!(problems(&mail(raw)), ["outlook (part 1)"]);
+        assert!(!mail(raw).whole());
+    }
 }
 
 #[test]
@@ -359,6 +365,7 @@ fn names_that_must_not_be_files() {
         ("CON.txt", "_CON.txt"),
         ("what?.pdf", "what_.pdf"),
         ("end. . ", "end"),
+        ("a.pdf          \u{A0} \u{3000}   .exe", "a.pdf .exe"),
         ("报价单.pdf", "报价单.pdf"),
     ] {
         assert_eq!(name(written).0, safe, "{written}");

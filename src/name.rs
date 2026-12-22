@@ -12,7 +12,12 @@ pub(crate) fn safe(written: &str) -> String {
         match letter {
             ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{FFFD}' => name.push('_'),
             _ if letter.is_control() || unseen(letter) => {}
-            _ if letter.is_whitespace() => name.push(' '),
+            // Many blanks push the true ending out of sight: `a.pdf      .exe`.
+            _ if letter.is_whitespace() => {
+                if !name.ends_with(' ') {
+                    name.push(' ');
+                }
+            }
             _ => name.push(letter),
         }
     }

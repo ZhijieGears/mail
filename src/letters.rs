@@ -381,9 +381,27 @@ fn shifted(bytes: &[u8], kind: Shift) -> (String, bool) {
     (text.into_owned(), broken)
 }
 
-/// Letters of three and four bytes in UTF-8, counted up to two.
-fn long_letters(text: &str) -> usize {
-    text.chars().filter(|c| *c >= '\u{800}').take(2).count()
+/// Whether bytes that are UTF-8 are so by more than chance. Two letters of Chinese may be one of Greek or Russian in it:
+/// about each seventh is, so five in a row are not. Two of three or four bytes never are, and neither are single ones
+/// within words of ASCII: `für`, `Größe`.
+fn no_chance(text: &str) -> bool {
+    let (mut long, mut all, mut alone, mut lone) = (0, 0, 0, true);
+    let mut before = ' ';
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if !letter.is_ascii() {
+            let next = letters.peek().copied().unwrap_or(' ');
+            long += usize::from(letter >= '\u{800}');
+            all += 1;
+            lone &= before.is_ascii() && next.is_ascii();
+            alone += usize::from(before.is_ascii_alphabetic() || next.is_ascii_alphabetic());
+        }
+        if long == 2 || all == 5 {
+            return true;
+        }
+        before = letter;
+    }
+    alone == all && all >= if lone { 2 } else { 3 }
 }
 
 /// Whether most bytes above ASCII stand next to each other: words of a script that has no letters in ASCII. In the
@@ -516,7 +534,8 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
         };
     }
     if bytes.is_ascii() {
-        if said.is_none() && bytes.contains(&0x1B) {
+        // Japanese of seven bits often goes under another name.
+        if bytes.contains(&0x1B) {
             let found = take(Set::Web(ISO_2022_JP), true);
             if !found.broken && !found.text.is_ascii() {
                 return found;
@@ -532,8 +551,7 @@ fn choose(bytes: &[u8], said: Option<Set>, hint: Option<&str>) -> Read {
             None => true,
             Some(_) if is_utf8 => true,
             Some(set) if set.takes_all() => true,
-            // Two letters of Chinese may by chance be one of Greek in UTF-8; a few long ones are never chance.
-            Some(set) => long_letters(text) == 2 || set.decode(bytes).1,
+            Some(set) => no_chance(text) || set.decode(bytes).1,
         };
         if believed {
             return plain(text, "UTF-8", !is_utf8 && said.is_some());
@@ -618,7 +636,7 @@ pub(crate) fn lines(text: &str) -> String {
 /// The bool says whether some of it was labelled wrong or is broken.
 pub(crate) fn clean<'a>(raw: &'a [u8], hint: Option<&str>) -> (Cow<'a, [u8]>, bool) {
     let has_words = find_in(raw, b"=?").is_some();
-    if !has_words && raw.is_ascii() {
+    if !has_words && raw.is_ascii() && !raw.contains(&0x1B) {
         return (Cow::Borrowed(raw), false);
     }
     let mut told = false;
@@ -746,13 +764,13 @@ fn encode(out: &mut Vec<u8>, text: &str) {
 
 /// Copies what is no word. Bytes above ASCII are read by their set.
 fn eight_bits(out: &mut Vec<u8>, bytes: &[u8], hint: Option<&str>) -> bool {
-    if std::str::from_utf8(bytes).is_ok() {
+    if std::str::from_utf8(bytes).is_ok() && !bytes.contains(&0x1B) {
         out.extend_from_slice(bytes);
         return false;
     }
     let read = read(bytes, None, hint);
     out.extend_from_slice(read.text.as_bytes());
-    true
+    read.other || read.broken
 }
 
 /// The text of a value that [`clean`] has made clean.

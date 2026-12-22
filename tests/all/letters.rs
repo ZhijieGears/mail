@@ -286,3 +286,58 @@ fn html_says_its_own_set() {
     let message = bytes(&raw);
     assert_eq!(message.text.trim(), "Proszę żółta gęś");
 }
+
+#[test]
+fn utf_8_under_the_label_of_two_byte_letters() {
+    for words in [
+        "Здравствуйте, пришлите пять коробок",
+        "שלום, ההזמנה נשלחה",
+        "Γεια σας, πέντε κουτιά",
+        "مرحبا، تم إرسال الطلب",
+        "Proszę potwierdzić zamówienie",
+        "Schöne Grüße aus Köln",
+        "Đơn hàng của tôi",
+    ] {
+        for label in ["gb2312", "gb18030", "big5", "euc-kr", "shift_jis"] {
+            let message = text(label, words.as_bytes());
+            assert_eq!(message.text, words, "{label}");
+            assert_eq!(
+                problems(&message),
+                ["other_letters: UTF-8 (part 1)"],
+                "{label}"
+            );
+        }
+    }
+    // Few letters, and rightly labelled: by chance they are UTF-8 too.
+    let chance = b"\xc4\xa3 \xc4\xa3\xc4\xa3";
+    assert!(std::str::from_utf8(chance).is_ok());
+    assert_eq!(text("gb2312", chance).text, "模 模模");
+}
+
+#[test]
+fn japanese_of_seven_bits_under_another_name() {
+    let words = "注文書を添付いたします。";
+    let raw = coded("iso-2022-jp", words);
+    for label in ["us-ascii", "utf-8", "iso-8859-1", ""] {
+        let message = text(label, &raw);
+        assert_eq!(message.text, words, "{label}");
+        assert_eq!(
+            problems(&message),
+            ["other_letters: ISO-2022-JP (part 1)"],
+            "{label}"
+        );
+    }
+    let mut mail = b"From: ".to_vec();
+    mail.extend(&raw);
+    mail.extend(b" <a@example.com>\r\nSubject: ");
+    mail.extend(&raw);
+    mail.extend(b"\r\n\r\nx");
+    let message = bytes(&mail);
+    assert_eq!(
+        (message.subject.as_str(), message.from[0].name.as_str()),
+        (words, words)
+    );
+    assert_eq!(message.from[0].email, "a@example.com");
+    // An ESC alone is nothing of that sort.
+    assert!(!text("us-ascii", b"\x1b[0m plain").text.contains('\u{FFFD}'));
+}

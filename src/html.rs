@@ -7,14 +7,16 @@ use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
 
 use crate::css;
+use crate::look::{About, Seen, Shape, Sheet, letters_seen, on_screen};
 
 /// What is in an HTML text. See [`page`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     /// What a person sees, as lines of plain text. Cells of a table are parted by a tab, quoted parts begin with `>`.
     pub text: String,
-    /// What is written but not shown: `display:none`, letters of no size and the like. Often the preview for the list
-    /// of messages; sometimes meant for a program that reads the message and not for a person.
+    /// What is written but not shown: `display:none`, letters of no size or in the colour of what is behind them and
+    /// the like. Often the preview for the list of messages; sometimes meant for a program that reads the message and
+    /// not for a person.
     pub hidden: String,
     /// The pictures, in their order.
     pub pictures: Vec<Picture>,
@@ -94,21 +96,75 @@ pub(crate) struct Marked {
 
 /// What an HTML text says, how a person would see it. Nothing in it is run or loaded.
 ///
-/// Only what stands at the elements themselves is known, not what a style sheet does: text a style sheet hides is taken
-/// for shown.
+/// It goes by the elements, their styles and the simple rules of style sheets in it, as on a wide screen. A sender can
+/// always hide more than is found here.
 pub fn page(html: &str) -> Page {
     let mut maker = Maker::default();
-    let emitter = &mut maker;
+    if has_sheet(html) {
+        // A rule counts for what stands before it too.
+        let mut sheets = Sheets::default();
+        read(html, |event| sheets.event(event));
+        maker.sheets = sheets.sheet;
+    }
+    read(html, |event| maker.event(event));
+    maker.end()
+}
+
+/// Goes through an HTML text.
+fn read(html: &str, mut event: impl FnMut(&CallbackEvent<'_>)) {
     let mut reader = CallbackEmitter::new(
-        move |event: CallbackEvent<'_>, _: Span<()>| -> Option<Infallible> {
-            emitter.event(&event);
+        move |one: CallbackEvent<'_>, _: Span<()>| -> Option<Infallible> {
+            event(&one);
             None
         },
     );
     reader.naively_switch_states(true);
     // It gives no tokens: all is done in the events.
     let Ok(()) = Tokenizer::new_with_emitter(html, reader).finish();
-    maker.end()
+}
+
+fn has_sheet(html: &str) -> bool {
+    memchr::memchr_iter(b'<', html.as_bytes()).any(|at| {
+        html.as_bytes()
+            .get(at + 1..at + 6)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"style"))
+    })
+}
+
+/// Reads the style sheets that stand in an HTML text.
+#[derive(Default)]
+struct Sheets {
+    sheet: Sheet,
+    /// Within `<style>`, and its text so far.
+    open: bool,
+    text: String,
+    key: Vec<u8>,
+    /// It is for printing, or the like.
+    apart: bool,
+}
+
+impl Sheets {
+    fn event(&mut self, event: &CallbackEvent<'_>) {
+        match event {
+            CallbackEvent::OpenStartTag { name } => {
+                self.open = *name == b"style";
+                self.apart = false;
+            }
+            CallbackEvent::AttributeName { name } if self.open => self.key = name.to_vec(),
+            CallbackEvent::AttributeValue { value } if self.open && self.key == b"media" => {
+                let media = String::from_utf8_lossy(value).to_ascii_lowercase();
+                self.apart = !on_screen(&media);
+            }
+            CallbackEvent::String { value } if self.open && !self.apart => {
+                self.text.push_str(&String::from_utf8_lossy(value));
+            }
+            CallbackEvent::EndTag { .. } if self.open => {
+                self.sheet.read(&std::mem::take(&mut self.text));
+                self.open = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The elements that matter here; all others are one.
@@ -164,9 +220,7 @@ fn tag(name: &[u8]) -> Tag {
 #[derive(Clone, Copy, Debug)]
 struct Open {
     tag: Tag,
-    hidden: bool,
-    /// Its letters have no size; an element within may give them one again.
-    flat: bool,
+    seen: Seen,
     /// The number of the next item in a list with numbers.
     next: u32,
     /// The marked piece that ends with it.
@@ -183,7 +237,7 @@ struct Given {
     all: Vec<(&'static str, String)>,
 }
 
-const KEPT: [&str; 15] = [
+const KEPT: [&str; 25] = [
     "style",
     "class",
     "id",
@@ -199,6 +253,16 @@ const KEPT: [&str; 15] = [
     "start",
     "poster",
     "data",
+    "bgcolor",
+    "color",
+    "text",
+    "size",
+    "open",
+    "content",
+    "http-equiv",
+    "lowsrc",
+    "dynsrc",
+    "xlink:href",
 ];
 
 impl Given {
@@ -239,14 +303,20 @@ struct Maker {
     space: bool,
     /// Nothing was written in this cell yet.
     fresh: bool,
-    /// The style sheet that is being read.
+    /// The style sheet that is being read, for what it loads.
     sheet: String,
+    /// What the sheets say.
+    sheets: Sheet,
+    /// `<base>`: where addresses begin that are not whole.
+    base: Option<String>,
     /// The marked pieces that run to the end.
     to_end: Vec<usize>,
 }
 
 /// As deep as quotes are shown.
 const DEEPEST: usize = 8;
+/// More open elements than these lie beside each other and not within, as in browsers.
+const OPEN: usize = 1000;
 /// How far back an element is sought that a new one closes.
 const BACK: usize = 64;
 /// More links or pictures than these are left out.
@@ -292,12 +362,17 @@ impl Maker {
     }
 
     fn hidden(&self) -> bool {
-        self.open.last().is_some_and(|one| one.hidden || one.flat)
+        self.open.last().is_some_and(|one| one.seen.hidden())
     }
 
     fn begin(&mut self, given: &Given) {
-        let style = given.get("style").unwrap_or_default().to_ascii_lowercase();
-        self.sources(given, &style);
+        let mut loads = Vec::new();
+        // As it is written: small letters would change an address.
+        let style = css::scan(given.get("style").unwrap_or_default(), &mut |address| {
+            loads.push(address.to_owned());
+        });
+        let style = style.to_ascii_lowercase();
+        self.sources(given, &style, loads);
         let name = given.name.as_slice();
         match name {
             b"br" => {
@@ -333,14 +408,33 @@ impl Maker {
             Tag::Link => self.replace(Tag::Link, &[Tag::Cell]),
             Tag::Other | Tag::Style | Tag::Silent => {}
         }
-        let above = self.open.last().copied();
-        let size = font_size(&style);
+        let above = self.open.last().map(|above| above.seen).unwrap_or_default();
+        if self.open.len() >= OPEN {
+            self.pop();
+        }
+        let shape = match tag {
+            Tag::Other => Shape::Inline,
+            Tag::Link => Shape::Link,
+            Tag::Table => Shape::NewTable,
+            Tag::Row | Tag::Cell => Shape::Table,
+            _ => Shape::Block,
+        };
+        let about = About {
+            name: std::str::from_utf8(name).unwrap_or_default(),
+            id: given.get("id").unwrap_or_default(),
+            class: given.get("class").unwrap_or_default(),
+            style: &style,
+            shape,
+            hidden: given.get("hidden").is_some()
+                || name == b"dialog" && given.get("open").is_none(),
+            color: given.get(if name == b"body" { "text" } else { "color" }),
+            ground: given.get("bgcolor"),
+            sized: name == b"font" && given.get("size").is_some(),
+            picture: given.get("background").is_some(),
+        };
         let one = Open {
             tag,
-            hidden: above.is_some_and(|above| above.hidden)
-                || given.get("hidden").is_some()
-                || conceals(&style),
-            flat: size.map_or(above.is_some_and(|above| above.flat), |size| size == 0.0),
+            seen: self.sheets.seen(above, &about),
             next: given.get("start").and_then(|n| n.parse().ok()).unwrap_or(1),
             mark: None,
             link: None,
@@ -519,15 +613,12 @@ impl Maker {
             return;
         }
         if self.hidden() {
-            let hidden = &mut self.page.hidden;
-            for word in text.split_ascii_whitespace() {
-                if !hidden.is_empty() {
-                    hidden.push(' ');
-                }
-                hidden.push_str(word);
-            }
+            self.hide(text);
             return;
         }
+        let (text, hidden) = letters_seen(text);
+        let text = text.as_ref();
+        self.hide(&hidden);
         if self.opened(Tag::Pre) > 0 {
             let mut first = true;
             for line in text.split('\n') {
@@ -556,6 +647,16 @@ impl Maker {
                 self.space = true;
             }
             rest = after;
+        }
+    }
+
+    fn hide(&mut self, text: &str) {
+        let hidden = &mut self.page.hidden;
+        for word in text.split_ascii_whitespace() {
+            if !hidden.is_empty() {
+                hidden.push(' ');
+            }
+            hidden.push_str(word);
         }
     }
 
@@ -715,7 +816,7 @@ impl Maker {
     }
 
     /// What this element would load.
-    fn sources(&mut self, given: &Given, style: &str) {
+    fn sources(&mut self, given: &Given, style: &str, loads: Vec<String>) {
         let name = given.name.as_slice();
         let small = |key: &str| {
             let said = given
@@ -726,10 +827,33 @@ impl Maker {
         };
         let tiny = small("width") || small("height");
         let mut found: Vec<(String, bool)> = Vec::new();
-        // `image` is the picture of SVG, and an old name of `img`.
-        if matches!(name, b"img" | b"input" | b"image") {
-            if let Some(source) = given.get("src").or_else(|| given.get("href")) {
-                found.push((source.to_owned(), tiny));
+        if name == b"base"
+            && self.base.is_none()
+            && let Some(base) = given.get("href")
+            && base.len() <= 2000
+            && matches!(origin(base, None), From::Outside(_))
+        {
+            self.base = Some(base.to_owned());
+        }
+        // `image` is the picture of SVG, and an old name of `img`; those with a colon are of Outlook.
+        let pictures = matches!(
+            name,
+            b"img"
+                | b"input"
+                | b"image"
+                | b"use"
+                | b"feimage"
+                | b"v:imagedata"
+                | b"v:fill"
+                | b"v:image"
+        );
+        if pictures || name == b"source" {
+            if pictures {
+                let keys = ["src", "href", "xlink:href", "lowsrc", "dynsrc"];
+                let all = keys.iter().filter_map(|key| given.get(key));
+                // `#a` is another piece of the same page.
+                let all = all.filter(|one| !one.trim_start().starts_with('#'));
+                found.extend(all.map(|one| (one.to_owned(), tiny)));
             }
             if let Some(set) = given.get("srcset") {
                 let all = set
@@ -737,13 +861,11 @@ impl Maker {
                     .filter_map(|one| one.split_ascii_whitespace().next());
                 found.extend(all.map(|one| (one.to_owned(), tiny)));
             }
-        } else if let Some(source) = given.get("background") {
+        }
+        if let Some(source) = given.get("background") {
             found.push((source.to_owned(), false));
         }
-        // As it is written: small letters would change an address.
-        css::scan(given.get("style").unwrap_or_default(), &mut |address| {
-            found.push((address.to_owned(), tiny));
-        });
+        found.extend(loads.into_iter().map(|address| (address, tiny)));
         let alt = given.get("alt").unwrap_or_default();
         for (source, tiny) in found {
             let source = source.trim();
@@ -751,14 +873,26 @@ impl Maker {
                 continue;
             }
             self.page.pictures.push(Picture {
-                from: origin(source),
+                from: origin(source, self.base.as_deref()),
                 alt: alt.trim().to_owned(),
                 tiny,
             });
         }
         let other = match name {
             b"iframe" | b"frame" | b"script" | b"embed" | b"audio" | b"video" | b"source"
-            | b"track" => [given.get("src"), given.get("poster")],
+            | b"track" | b"bgsound" => [given.get("src"), given.get("poster")],
+            // `5; url=https://…`: the page goes there by itself.
+            b"meta"
+                if given
+                    .get("http-equiv")
+                    .is_some_and(|what| what.trim().eq_ignore_ascii_case("refresh")) =>
+            {
+                let address = given.get("content").and_then(|what| what.split_once('='));
+                [
+                    address.map(|two| two.1.trim_matches([' ', '"', '\''])),
+                    None,
+                ]
+            }
             b"link" => [given.get("href"), None],
             b"object" => [given.get("data"), None],
             _ => [None, None],
@@ -769,8 +903,10 @@ impl Maker {
     }
 
     fn load(&mut self, address: &str) {
-        if matches!(origin(address), From::Outside(_)) && self.page.loads.len() < MANY {
-            self.page.loads.push(address.to_owned());
+        if let From::Outside(address) = origin(address, self.base.as_deref())
+            && self.page.loads.len() < MANY
+        {
+            self.page.loads.push(address);
         }
     }
 
@@ -814,13 +950,27 @@ fn quote(text: &mut String, depth: usize) {
     }
 }
 
-fn origin(source: &str) -> From {
+/// Where an address leads, with the `<base>` of the page.
+fn origin(source: &str, base: Option<&str>) -> From {
+    // Browsers leave these out wherever they stand.
+    let clean: String;
+    let source = if source.contains(['\t', '\n', '\r']) {
+        clean = source.replace(['\t', '\n', '\r'], "");
+        clean.as_str()
+    } else {
+        source
+    };
+    let source = source.trim_matches(|c: char| c <= ' ');
     let start = |head: &str| {
         source
             .get(..head.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(head))
     };
-    if start("http:") || start("https:") || start("//") || start("ftp:") {
+    let two = source
+        .bytes()
+        .take(2)
+        .filter(|byte| matches!(byte, b'/' | b'\\'));
+    if start("http:") || start("https:") || start("ftp:") || two.count() == 2 {
         return From::Outside(source.to_owned());
     }
     if start("cid:") {
@@ -831,6 +981,29 @@ fn origin(source: &str) -> From {
         let kind = source.get(5..).unwrap_or_default();
         let kind = kind.split([';', ',']).next().unwrap_or_default();
         return From::Itself(kind.to_ascii_lowercase());
+    }
+    let whole = source
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|head| head.contains(':'));
+    if let Some(base) = base.filter(|_| !whole && !source.is_empty()) {
+        // The folder of the base, or its server for a path that begins with `/`.
+        let server = base.find("//").map_or(0, |at| at + 2);
+        let path = base.get(server..).and_then(|rest| rest.find('/'));
+        let end = match path {
+            Some(path) if source.starts_with('/') => server + path,
+            Some(_) => base.rfind('/').map_or(base.len(), |at| at + 1),
+            None => base.len(),
+        };
+        let slash = if path.is_none() && !source.starts_with('/') {
+            "/"
+        } else {
+            ""
+        };
+        return From::Outside(format!(
+            "{}{slash}{source}",
+            base.get(..end).unwrap_or(base)
+        ));
     }
     From::Nowhere(source.chars().take(1000).collect())
 }
@@ -873,23 +1046,6 @@ fn length(style: &str, name: &str) -> Option<f64> {
     let unit = value.get(end..)?.trim();
     let number: f64 = value.get(..end)?.parse().ok()?;
     (matches!(unit, "" | "px" | "pt") || number == 0.0).then_some(number)
-}
-
-fn font_size(style: &str) -> Option<f64> {
-    let value = property(style, "font-size")?;
-    // A size in words, or in a unit that is no length here, is one that can be seen.
-    Some(length(style, "font-size").unwrap_or(if value.is_empty() { return None } else { 12.0 }))
-}
-
-/// Whether a style hides its element.
-fn conceals(style: &str) -> bool {
-    !style.is_empty()
-        && (property(style, "display") == Some("none")
-            || property(style, "visibility")
-                .is_some_and(|value| matches!(value, "hidden" | "collapse"))
-            || length(style, "opacity") == Some(0.0)
-            || length(style, "max-height") == Some(0.0)
-            || length(style, "max-width") == Some(0.0))
 }
 
 /// Whether a paragraph has no empty line before it: those of Outlook, and those that say so.

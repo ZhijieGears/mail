@@ -1,4 +1,4 @@
-//! Styles: what they load.
+//! Styles as they are written: comments, escapes, texts, and what they load.
 
 use std::borrow::Cow;
 
@@ -21,7 +21,11 @@ pub(crate) fn scan<'a>(css: &'a str, loads: &mut dyn FnMut(&str)) -> Cow<'a, str
                 let end = rest.find("*/").map_or(rest.len(), |at| at + 2);
                 letters = rest.get(end..).unwrap_or_default().chars();
             }
-            '\\' => out.extend(escaped(&mut letters)),
+            // A `{` written so is a letter of a name.
+            '\\' => out.extend(escaped(&mut letters).map(|letter| {
+                let plain = letter.is_alphanumeric() || matches!(letter, '-' | '_');
+                if plain { letter } else { '\u{FFFD}' }
+            })),
             '"' | '\'' => {
                 let text = until(&mut letters, letter);
                 if set > 0 || ends(&out, "@import") {

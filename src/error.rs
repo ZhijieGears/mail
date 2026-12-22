@@ -92,6 +92,8 @@ pub enum Trouble {
     Sealed,
     /// What it says is not in the message but elsewhere, or in several messages.
     Elsewhere,
+    /// It is a `winmail.dat`, and the feature `outlook` is not on: what is in it is not here.
+    Outlook,
     /// It is no letter but something else Outlook keeps, such as `IPM.Appointment`: only what letters have too was read.
     OtherItem(String),
     /// Something in a file of Outlook is damaged: what.
@@ -121,6 +123,7 @@ impl Trouble {
             Self::Encrypted => "encrypted",
             Self::Sealed => "sealed",
             Self::Elsewhere => "elsewhere",
+            Self::Outlook => "outlook",
             Self::OtherItem(_) => "other_item",
             Self::Damaged(_) => "damaged",
         }
@@ -143,6 +146,7 @@ impl Trouble {
             | Self::Encrypted
             | Self::Sealed
             | Self::Elsewhere
+            | Self::Outlook
             | Self::OtherItem(_)
             | Self::Damaged(_) => true,
             Self::BadLines
