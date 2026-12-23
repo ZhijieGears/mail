@@ -156,19 +156,19 @@ impl Look {
         if value.is_empty() || value.len() > 1000 {
             return;
         }
-        let mut length = |property: P| self.put(property, weight, Value::Length(length(value)));
+        let mut side = |property: P| self.put(property, weight, Value::Length(length(value)));
         match name {
-            "width" => length(P::Width),
-            "height" => length(P::Height),
-            "max-width" => length(P::MaxWidth),
-            "max-height" => length(P::MaxHeight),
-            "left" => length(P::Left),
-            "right" => length(P::Right),
-            "top" => length(P::Top),
-            "bottom" => length(P::Bottom),
-            "margin-left" => length(P::MarginLeft),
-            "margin-top" => length(P::MarginTop),
-            "text-indent" => length(P::Indent),
+            "width" => side(P::Width),
+            "height" => side(P::Height),
+            "max-width" => side(P::MaxWidth),
+            "max-height" => side(P::MaxHeight),
+            "left" => side(P::Left),
+            "right" => side(P::Right),
+            "top" => side(P::Top),
+            "bottom" => side(P::Bottom),
+            "margin-left" => side(P::MarginLeft),
+            "margin-top" => side(P::MarginTop),
+            "text-indent" => side(P::Indent),
             "font-size" => {
                 if let Some(size) = letters(value) {
                     self.put(P::Size, weight, Value::Length(size));
@@ -222,7 +222,19 @@ impl Look {
                 self.put(P::Display, weight, Value::Display(Display::Box));
             }
             "clip" | "clip-path" => self.put(P::Clip, weight, Value::Flag(nothing_left(value))),
+            "filter" if value.starts_with("opacity(") => {
+                let inside = value.trim_start_matches("opacity(");
+                self.declare("opacity", inside.trim_end_matches(')'), weight);
+            }
             "transform" | "scale" => {
+                let moved = value.split_once("translate").is_some_and(|(_, to)| {
+                    let inside = to.split_once('(').map_or("", |two| two.1);
+                    inside.split(',').any(|one| {
+                        length(one.trim())
+                            .dots()
+                            .is_some_and(|dots| dots.abs() >= 5000.0)
+                    })
+                });
                 let zero = match value.split_once("scale") {
                     Some((_, scale)) => {
                         let inside = scale.split_once('(').map_or("", |two| two.1);
@@ -230,7 +242,7 @@ impl Look {
                     }
                     None => name == "scale" && number(value).is_some_and(|two| two.0 <= 0.05),
                 };
-                self.put(P::Scale, weight, Value::Flag(zero));
+                self.put(P::Scale, weight, Value::Flag(zero || moved));
             }
             _ => {}
         }

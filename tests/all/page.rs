@@ -130,6 +130,8 @@ fn a_style_can_hide_in_many_ways() {
         "clip-path:inset(50%)",
         "display:block;transform:scale(0)",
         "opacity:0.01",
+        "filter:opacity(0)",
+        "display:block;transform:translateX(-9999px)",
     ] {
         assert_eq!(
             two(&format!(
@@ -171,6 +173,7 @@ fn what_can_be_seen_is_not_taken_for_hidden() {
         "<div style='width:0%;height:100%;overflow:hidden;width:100%'>Pay 5</div>",
         "<div style='text-indent:-18pt;margin-left:36pt'>Pay 5</div>",
         "<div style='opacity:.9;color:red'>Pay 5</div>",
+        "<div style='transform:translate(-50%, 10px)'>Pay 5</div>",
         // Only Outlook hides it: all others see it.
         "<div style='mso-hide:all'>Pay 5</div>",
     ] {

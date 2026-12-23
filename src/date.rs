@@ -38,6 +38,9 @@ fn offset(word: &str) -> Option<i32> {
             .skip(1)
             .filter(|letter| *letter != ':')
             .collect();
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
         let (hours, minutes) = match digits.len() {
             1 | 2 => (digits.as_str(), "0"),
             4 => digits.split_at(2),

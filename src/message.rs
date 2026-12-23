@@ -50,7 +50,7 @@ pub struct Address {
     pub name: String,
     /// The address, such as `ann@example.com`, as it is written. Empty if there is none that can be one.
     pub email: String,
-    /// The name of the group it stands in, if it stands in one.
+    /// The name of the group it stands in, if it stands in one: at most 100 letters of it.
     pub group: Option<String>,
 }
 

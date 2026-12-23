@@ -33,6 +33,10 @@ enum Set {
 
 /// The set a label means. Beyond those browsers know: what mail and Windows call them besides.
 fn find(label: &str) -> Option<Set> {
+    // Before anything looks through it: it is asked for at every word of a header.
+    if label.len() > 200 {
+        return None;
+    }
     let label = label.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
     // RFC 2231 allows a language behind it.
     let label = label.split('*').next().unwrap_or_default();

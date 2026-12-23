@@ -544,7 +544,7 @@ pub(crate) const FORWARD: [&str; 24] = [
 ];
 
 /// How the subject of an answer begins that a program writes while somebody is away.
-pub(crate) const AWAY: [&str; 54] = [
+pub(crate) const AWAY: [&str; 55] = [
     "out of office",
     "out of the office",
     "automatic reply",
@@ -589,6 +589,7 @@ pub(crate) const AWAY: [&str; 54] = [
     "不在",
     "nieobecność",
     "autoodpowiedź",
+    "automatyczna odpowiedź",
     "automatisch antwoorden",
     "mimo kancelář",
     "automatikus válasz",

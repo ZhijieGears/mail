@@ -614,6 +614,9 @@ fn time_grows_with_the_size_and_not_with_its_square() {
 fn time_grows_with_the_size_of_what_opens_and_closes() {
     const PAIRS: &[(&str, &str)] = &[
         ("(", ")"),
+        ("a", " =?x?Q?a?="),
+        ("a", ":a,"),
+        ("a", "=E4 "),
         ("<", ">"),
         ("\"", "a"),
         ("a:", ";"),
@@ -760,6 +763,18 @@ fn time_grows_with_the_number_of_different_ones() {
             |n| format!("{} a\n", ">".repeat(n % 300)),
             format!("{head}In-Reply-To: <a@b>\n\n"),
             "",
+        ),
+        (
+            "words of a header, with a long character set",
+            |n| format!("=?utf-8?B?5b?= {n} "),
+            format!("{head}Content-Type: text/plain; charset="),
+            "\n\nx",
+        ),
+        (
+            "addresses in a group with a long name",
+            |n| format!("{n}@a, "),
+            format!("{head}To: {}: ", "a".repeat(50_000)),
+            "\n\nx",
         ),
         ("numbers", |n| format!("[#{n}] "), format!("{head}\n"), ""),
         (

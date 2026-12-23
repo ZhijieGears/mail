@@ -598,6 +598,9 @@ fn an_address_is_read_in_one_way_or_not_at_all() {
 fn dates_that_are_none() {
     for written in [
         "Tue, 3 Mar 2026 10:00:00 +9999",
+        // Four bytes, but not four digits.
+        "Tue, 3 Mar 2026 10:00:00 +1‚",
+        "Tue, 3 Mar 2026 10:00:00 +08+1",
         "Tue, 32 Mar 2026 10:00:00 +0000",
         "Tue, 3 Mar 2026 25:00:00 +0000",
         "Tue, 3 Mar 2026",

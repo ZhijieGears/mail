@@ -291,7 +291,8 @@ pub(crate) fn list(clean: &[u8]) -> (Vec<Address>, bool) {
                     .iter()
                     .filter(|token| token.what != What::Comment)
                     .collect();
-                group = Some(words(&name));
+                // It is given with each of its addresses: a long one with many would take the square of the header.
+                group = Some(words(&name).chars().take(100).collect());
                 from = at + 1;
             }
             ',' | ';' if !angle || at == tokens.len() => {
@@ -324,7 +325,18 @@ pub(crate) fn ids(clean: &[u8]) -> Vec<String> {
     };
     let mut rest = text.as_ref();
     if rest.contains('<') {
-        while let Some((_, tail)) = rest.split_once('<') {
+        // What stands in a comment is no id. One that never ends is none.
+        let mut comments = true;
+        while let Some(at) = rest.find(if comments { &['<', '('][..] } else { &['<'] }) {
+            let (_, tail) = rest.split_at(at);
+            if tail.starts_with('(') {
+                match behind_comment(tail) {
+                    Some(tail) => rest = tail,
+                    None => comments = false,
+                }
+                continue;
+            }
+            let tail = tail.get(1..).unwrap_or_default();
             let end = tail.find(['<', '>']).unwrap_or(tail.len());
             let (id, tail) = tail.split_at(end);
             all.push(close(id));
@@ -336,6 +348,22 @@ pub(crate) fn ids(clean: &[u8]) -> Vec<String> {
     }
     all.retain(|id| !id.is_empty());
     all
+}
+
+/// What is behind the comment that a text begins with.
+fn behind_comment(text: &str) -> Option<&str> {
+    let mut depth = 0_usize;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return text.get(at + 1..);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

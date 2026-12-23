@@ -319,3 +319,18 @@ fn a_mark_is_not_part_of_something_longer() {
     assert_eq!(found("[#{}]", "Re[#77]x"), 1);
     assert_eq!(found("订单{}号", "我的订单77号货"), 1);
 }
+
+#[test]
+fn an_id_in_a_comment_is_none() {
+    for (written, ids) in [
+        ("(<x@example.org>) <a@example.org>", &["a@example.org"][..]),
+        (
+            "<a@example.org> (from (Ann) <x@example.org>) <b@example.org>",
+            &["b@example.org", "a@example.org"],
+        ),
+        ("(never ends <a@example.org>", &["a@example.org"]),
+    ] {
+        let found = letter(&format!("References: {written}\n"), "x").conversation();
+        assert_eq!(found.ids, ids, "{written}");
+    }
+}
