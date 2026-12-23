@@ -13,6 +13,11 @@ const TIMES: usize = 8;
 const QUICK: Duration = Duration::from_millis(40);
 /// A straight line gives 8, a square 64.
 const STEEP: f64 = 22.0;
+/// Above this it is steep without a doubt. Between the two a third size tells, `MORE` times as large as the large one, for which
+/// a straight line gives 4 and a square 16: memory that no longer fits the processor's cache costs some, but only once.
+const SURE: f64 = 32.0;
+const MORE: usize = 4;
+const STEEP_AGAIN: f64 = 8.0;
 
 /// Pieces that open something, close something, or make a search begin.
 pub(crate) const PIECES: &[&str] = &[
@@ -583,16 +588,35 @@ pub(crate) fn steep(
         bad = slow
             .iter()
             .zip(&quick)
-            .filter(|(large, small)| {
-                large.1 > QUICK && large.1.as_secs_f64() > STEEP * small.1.as_secs_f64().max(0.0005)
+            .map(|(large, small)| {
+                let times = large.1.as_secs_f64() / small.1.as_secs_f64().max(0.0005);
+                (large, small, times)
             })
-            .map(|(large, small)| format!("{} {:?} -> {:?}", large.0, small.1, large.1))
+            .filter(|(large, _, times)| large.1 > QUICK && *times > STEEP)
+            .map(|(large, small, times)| {
+                let said = format!("{} {:?} -> {:?}", large.0, small.1, large.1);
+                (large.0, large.1, times, said)
+            })
             .collect();
         if bad.is_empty() {
             break;
         }
     }
-    (!bad.is_empty()).then(|| format!("{what}: {}", bad.join(", ")))
+    if bad.iter().any(|one| one.2 <= SURE) {
+        let more = make(SMALL * TIMES * MORE);
+        let mut most = run(&more);
+        for (one, again) in most.iter_mut().zip(run(&more)) {
+            one.1 = one.1.min(again.1);
+        }
+        bad.retain(|(name, large, times, _)| {
+            *times > SURE
+                || most.iter().any(|one| {
+                    one.0 == *name && one.1.as_secs_f64() > STEEP_AGAIN * large.as_secs_f64()
+                })
+        });
+    }
+    let said: Vec<_> = bad.into_iter().map(|one| one.3).collect();
+    (!said.is_empty()).then(|| format!("{what}: {}", said.join(", ")))
 }
 
 #[test]
@@ -607,6 +631,30 @@ fn time_grows_with_the_size_and_not_with_its_square() {
         )
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// What the tests of this file go by tells a square from a line.
+#[test]
+fn a_square_is_told_from_a_line() {
+    let told = |time: fn(f64) -> f64| {
+        steep(
+            "made up",
+            |size| vec![0; size],
+            |raw| {
+                vec![(
+                    "it",
+                    Duration::from_secs_f64(time(raw.len() as f64 / 8_000.0)),
+                )]
+            },
+        )
+        .is_some()
+    };
+    assert!(told(|n| 0.002 * n * n));
+    // Partly a square: 8 times the size takes 25 times as long, and 32 times the size 330 times.
+    assert!(told(|n| 0.002 * (0.7 * n + 0.3 * n * n)));
+    assert!(!told(|n| 0.002 * n));
+    // Three times slower once it no longer fits the cache: 24 times, then 4 times.
+    assert!(!told(|n| 0.002 * n * if n > 4.0 { 3.0 } else { 1.0 }));
 }
 
 /// First many that open, then many that close.
